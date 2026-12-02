@@ -139,6 +139,7 @@ async def memory_register_skill(
     depends_on: List[str] = None,
     tags: List[str] = None,
     version: str = None,
+    tech: str = None,
     ctx: Context = None,
 ) -> str:
     """Author (draft) a reusable, task-invoked how-to skill.
@@ -159,8 +160,10 @@ async def memory_register_skill(
             intent-match string for future surfacing — make it specific.
         steps: The procedure body (markdown). What to actually do.
         project: Project this skill belongs to (defaults to your session's).
-        role: Optional role this skill is scoped to (e.g. "et-engine"). Omit
-            for any role in the project.
+        role: Optional role this skill is scoped to (e.g. "qa", "coder"). Omit
+            for any role in the project. With project="" (shared), the skill
+            surfaces in EVERY project for agents declaring that role
+            (design:agent-roles-v0).
         directory: Optional codebase path/glob this binds to (e.g. "eval/").
             Many procedures bind to a TREE regardless of role.
         preconditions: Runtime gate — what must be true to run the steps
@@ -172,6 +175,9 @@ async def memory_register_skill(
             (link-tracking for later content-hash staleness).
         tags: Optional tags.
         version: Optional explicit semver; auto-increments patch on body change.
+        tech: Optional technology this skill is scoped to (e.g. "csharp").
+            Surfaces only to agents working in it; with project="" it
+            surfaces in every project for them.
     """
     error = require_session(session_id)
     if error:
@@ -206,6 +212,12 @@ async def memory_register_skill(
     else:
         project = normalize_project(project)
     owner = session_info.get("claude_instance", "unknown")
+    _scope = {"project": project or "", "role": role, "directory": directory}
+    if tech:
+        from shared_memory import roles as roles_mod
+        _tnames, _ = roles_mod.normalize_names([tech], roles_mod.TECH_ALIASES)
+        if _tnames:
+            _scope["tech"] = _tnames[0]
 
     try:
         from shared_memory.auth import require_auth
@@ -263,7 +275,7 @@ async def memory_register_skill(
             "trigger": trigger,
             "steps": steps,
             "project": project or "",
-            "scope": {"project": project or "", "role": role, "directory": directory},
+            "scope": _scope,
             "preconditions": preconditions,
             "gotchas": gotchas,
             "depends_on": depends_on,
@@ -290,7 +302,7 @@ async def memory_register_skill(
             "trigger": trigger,
             "steps": steps,
             "project": project or "",
-            "scope": {"project": project or "", "role": role, "directory": directory},
+            "scope": _scope,
             "preconditions": preconditions,
             "gotchas": gotchas,
             "depends_on": depends_on,
@@ -575,6 +587,8 @@ def get_scope_matched_skills(
     role_description: str = None,
     working_directory: str = None,
     limit: int = 8,
+    roles: list = None,
+    tech: list = None,
 ):
     """Return up to `limit` ACTIVE skills scoped to this agent, as bundle
     headers [{id, name, trigger}]. Drafts NEVER surface (trust gate). Best-
@@ -587,14 +601,19 @@ def get_scope_matched_skills(
         when working_directory is known AND matches (helpers._match_path_patterns).
         Unknown working_directory is permissive (included) — we can't disprove
         relevance, and hiding a procedure is worse than showing one extra.
-      - role: skill.scope.role unset → always; else included when it equals the
-        agent's instance name OR appears in its role_description.
+      - role: skill.scope.role unset → always; else included when it is one
+        of the agent's declared roles (design:agent-roles-v0), OR (legacy)
+        equals the instance name OR appears in its role_description.
+      - tech: skill.scope.tech unset → always; else only when declared/derived.
+      - cross-project: a skill registered with no project (scope.project "")
+        surfaces in every project when its role or tech matches.
 
     Ranking: pinned first, then most-recently-updated. Headers only — the agent
     pulls the full body with memory_get_skill when it actually needs it.
     """
     docs = _active_scope_matched_docs(
-        project, claude_instance, role_description, working_directory, limit
+        project, claude_instance, role_description, working_directory, limit,
+        roles=roles, tech=tech,
     )
     return [{"id": d["_id"], "name": d.get("name"), "trigger": d.get("trigger")}
             for d in docs]
@@ -607,6 +626,8 @@ def _active_scope_matched_docs(
     working_directory: str = None,
     limit: int = 8,
     strict: bool = False,
+    roles: list = None,
+    tech: list = None,
 ):
     """Shared scope-matcher: ACTIVE skills in `project` matching this agent's
     role/directory, pinned-first then updated-desc, capped at `limit`. Returns
@@ -628,6 +649,17 @@ def _active_scope_matched_docs(
             return []
         proj = normalize_project(project)
         docs = list(db.skills.find({"project": proj, "status": "active"}))
+        roles = [r.lower() for r in roles or []]
+        tech = [t.lower() for t in tech or []]
+        if roles or tech:
+            # Cross-project role/tech skills (design:agent-roles-v0 §5).
+            # Unscoped no-project skills stay unsurfaced, as before.
+            _or = []
+            if roles:
+                _or.append({"scope.role": {"$in": roles}})
+            if tech:
+                _or.append({"scope.tech": {"$in": tech}})
+            docs += list(db.skills.find({"project": "", "status": "active", "$or": _or}))
 
         rd = (role_description or "").lower()
 
@@ -637,8 +669,13 @@ def _active_scope_matched_docs(
             if directory:
                 if working_directory and not _match_path_patterns(working_directory, [directory]):
                     return False
+            stech = sc.get("tech")
+            if stech and str(stech).lower() not in tech:
+                return False
             srole = sc.get("role")
             if srole:
+                if str(srole).lower() in roles:
+                    return True
                 if srole == claude_instance:
                     return True
                 if rd and srole.lower() in rd:

@@ -129,6 +129,47 @@ def session_title(task, summary, limit: int) -> str:
     return hint[:limit]
 
 
+_RUNTIME_MAX_KEYS = 20
+
+# Served only to sessions that receive a role guideline layer
+# (design:agent-roles-v0 §4, Tom 2026-12-02).
+ROLE_PRECEDENCE_RULE = (
+    "GUIDELINE LAYERS: rules tagged [project:...] beat rules tagged [role:...], "
+    "which beat untagged global rules. If two layers genuinely conflict, follow "
+    "the higher layer AND tell the user once which rules conflict, so it gets "
+    "verified and fixed. Never resolve a real conflict silently."
+)
+
+
+def _clean_runtime(runtime) -> Union[Dict[str, Any], None]:
+    """Self-reported runtime (design:agent-roles-v0 §7) → a small JSON-safe dict.
+
+    Keeps scalar values and one level of scalar-valued dicts (capabilities);
+    drops anything else. None for a missing, empty or non-dict input.
+    """
+    if not isinstance(runtime, dict):
+        return None
+    scalar = (str, int, float, bool)
+    out: Dict[str, Any] = {}
+    def _key_ok(k) -> bool:  # Mongo-safe (persisted_sessions, agent_directory)
+        return isinstance(k, str) and k and "." not in k and not k.startswith("$")
+
+    for k, v in list(runtime.items())[:_RUNTIME_MAX_KEYS]:
+        if not _key_ok(k):
+            continue
+        if isinstance(v, str):
+            out[k] = v[:200]
+        elif isinstance(v, scalar):
+            out[k] = v
+        elif isinstance(v, dict):
+            sub = {sk: (sv[:200] if isinstance(sv, str) else sv)
+                   for sk, sv in list(v.items())[:_RUNTIME_MAX_KEYS]
+                   if _key_ok(sk) and isinstance(sv, scalar)}
+            if sub:
+                out[k] = sub
+    return out or None
+
+
 def guidelines_hash(rules) -> str:
     """Short content hash of a served guideline block (the corpus `version`
     counter is not bumped on rule edits, so it can't key a cache)."""
@@ -156,6 +197,9 @@ async def memory_start_session(
     principal: bool = False,
     guidelines_held: str = None,
     timezone: str = None,
+    roles: List[str] = None,
+    tech: List[str] = None,
+    runtime: Dict = None,
     ctx: Context = None
 ) -> str:
     """
@@ -217,6 +261,16 @@ async def memory_start_session(
             not found"). If it matches, `guidelines` comes back as a short
             unchanged stub instead of the full rules. Never pass it after
             /clear. (interface:start-session-guidelines-held-v0)
+        roles: The KIND of work you do, e.g. ["coder"] or ["qa"]
+            (design:agent-roles-v0). Declared like a project: any name works.
+            Selects role guidelines, role skills and role learnings. Omit to
+            use your registered profile's roles (or none). One role per agent
+            is the recommended practice.
+        tech: Technologies you work in, e.g. ["csharp", "typescript"]. Omit to
+            inherit the project's registered stack (technical roles only).
+        runtime: What you run on, e.g. {"harness": "claude-code", "model":
+            "claude-opus-5-5", "context_window": 1000000, "backend": "plan"}.
+            Stored on the session; stamps your learnings' authoring_model.
     """
     # Cleanup stale sessions on each new session start
     cleanup_stale_sessions()
@@ -396,6 +450,9 @@ async def memory_start_session(
     _registry_warning = None
     _identity_suggestion = None
     _is_worker = False
+    # design:agent-roles-v0 inputs, filled from the registry rows below.
+    _agent_profile = None
+    _project_stack = None
 
     try:
         db = get_mongo()
@@ -404,6 +461,7 @@ async def memory_start_session(
         # construction (no row exists to filter out of any roster surface).
         if db is not None and not principal:
             registered_project = db.projects.find_one({"name": normalized_project})
+            _project_stack = (registered_project or {}).get("stack")
 
             # Path-to-identity: if instance is unknown and working_directory provided,
             # try to match against registered path patterns
@@ -438,6 +496,7 @@ async def memory_start_session(
                         "tier='named'), or use a new name."
                     ), "retired": True})
                 if registered_agent:
+                    _agent_profile = registered_agent.get("profile")
                     # Update last_seen on the registered agent
                     db.registered_agents.update_one(
                         {"project": normalized_project, "name": claude_instance},
@@ -594,6 +653,27 @@ async def memory_start_session(
     except Exception as e:
         print(f"[MCP] Agent directory/registry check failed (non-fatal): {e}")
 
+    # Roles / tech / runtime (design:agent-roles-v0). Explicit args win, then
+    # the registered profile, then (tech only) the project stack.
+    from shared_memory import roles as roles_mod
+    _roles, _tech, _role_warnings = roles_mod.resolve_scopes(
+        roles, tech, _agent_profile, _project_stack)
+    _runtime = _clean_runtime(runtime)
+    if runtime is not None and _runtime is None:
+        _role_warnings.append("runtime must be an object of simple values; not stored")
+    if not principal and (_roles or _tech or _runtime or roles is not None or tech is not None):
+        try:
+            _db = get_mongo()
+            if _db is not None:
+                _dir_set = {"roles": _roles, "tech": _tech}
+                if _runtime:
+                    _dir_set["last_runtime"] = _runtime
+                _db.agent_directory.update_one(
+                    {"project": normalize_project(project), "instance": claude_instance},
+                    {"$set": _dir_set})
+        except Exception as e:  # noqa: BLE001 - roster display only
+            print(f"[MCP] roles directory write failed (non-fatal): {e}")
+
     chroma = await get_chroma()
 
     # Generate session ID
@@ -620,6 +700,9 @@ async def memory_start_session(
         # have an entry, but every session-keyed enumerator (get_active_work,
         # the other_claudes briefing block) filters on this flag.
         "is_principal": principal,
+        "roles": _roles,
+        "tech": _tech,
+        "runtime": _runtime,
     }
 
     try:
@@ -693,6 +776,25 @@ async def memory_start_session(
     except Exception:
         pass
 
+    # Role/tech-scoped learnings (DYNAMIC — design:agent-roles-v0 §6): only
+    # the scope keys this agent declared, never anyone else's.
+    _scoped_titles = None
+    _skeys = roles_mod.scope_keys(_roles, _tech)
+    if _skeys:
+        try:
+            _scol = await get_shared_collection(chroma, roles_mod.SCOPED_BUCKET)
+            _sres = await _scol.query(
+                query_texts=[task_description or " ".join(_skeys)],
+                n_results=3,
+                where={"$and": [{"status": "active"}, {"scope_key": {"$in": _skeys}}]},
+            )
+            if _sres["documents"] and _sres["documents"][0]:
+                _scoped_titles = [
+                    f"[{m.get('scope_key')}] {m.get('title')}" for m in _sres["metadatas"][0]
+                ] or None
+        except Exception:
+            pass
+
     # Scope-matched skills (DYNAMIC — design:skill-registry-v0 Phase-1 surfacing).
     # Active, scope-matched how-to procedures as {id,name,trigger} headers, so a
     # short go->do->park session sees its relevant procedures right when session-
@@ -701,7 +803,8 @@ async def memory_start_session(
     try:
         from shared_memory.tools.skills import get_scope_matched_skills
         _matched = get_scope_matched_skills(
-            project, claude_instance, role_description, working_directory
+            project, claude_instance, role_description, working_directory,
+            roles=_roles, tech=_tech,
         )
         if _matched:
             _skills_block = _matched
@@ -761,10 +864,20 @@ async def memory_start_session(
             get_guidelines_for_session,
             get_guidelines_version,
         )
-        guidelines = get_guidelines_for_session(project)
+        guidelines = get_guidelines_for_session(project, roles=_roles)
         if guidelines:
             _gv = get_guidelines_version()
-            _rules = [g["rule"] for g in guidelines]
+            # With a role layer present, label the non-global rules so the
+            # agent can apply project > role > global (design:agent-roles-v0
+            # §4). Sessions without roles get byte-identical rules.
+            _has_role_layer = any(g["scope"].startswith("role:") for g in guidelines)
+            _rules = [
+                (f"[{g['scope']}] {g['rule']}"
+                 if _has_role_layer and g["scope"] != "global" else g["rule"])
+                for g in guidelines
+            ]
+            if _has_role_layer:
+                _rules.append(ROLE_PRECEDENCE_RULE)
             _gh = guidelines_hash(_rules)
             _g_unchanged = bool(guidelines_held) and guidelines_held.strip() == _gh
             if _g_unchanged:
@@ -876,8 +989,15 @@ async def memory_start_session(
     # persist until the agent acks them with memory_ack_directive.
     if _directives_block:
         output["directives"] = _directives_block
+    if _roles or _tech:
+        output["roles"] = _roles
+        output["tech"] = _tech
+    if _role_warnings:
+        output["role_warnings"] = _role_warnings
     if _learnings_titles:
         output["learnings"] = _learnings_titles
+    if _scoped_titles:
+        output["role_learnings"] = _scoped_titles
     if _skills_block:
         output["skills"] = _skills_block
     if _patterns_titles:

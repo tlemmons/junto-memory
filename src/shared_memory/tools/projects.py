@@ -2,7 +2,7 @@
 
 import json
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -162,6 +162,8 @@ async def memory_project(
     spec_name: str = None,
     force: bool = False,
     aliases: List[str] = None,
+    stack: List[str] = None,
+    profile: Dict = None,
     ctx: Context = None
 ) -> str:
     """
@@ -183,6 +185,12 @@ async def memory_project(
     action="set_owner" - Set the discoverable OWNER of a project (admin only)
         Required: name (project), owner (agent name to contact for cross-project
         access, permission grants, ownership/governance decisions)
+
+    action="set_stack" - Set the project's tech stack (admin only;
+        design:agent-roles-v0). Agents in a technical role inherit it as their
+        `tech` unless they pass tech= at start_session.
+        Required: name (project), stack (list, e.g. ["csharp","typescript"];
+        [] clears)
 
     action="get" - View project details and all registered agents
         Required: name
@@ -221,7 +229,7 @@ async def memory_project(
         decommission also accepts force=True to proceed while the agent
         still owns non-state specs (freezes the estate knowingly).
         Required: name (project), agent (agent name)
-        Optional: role_description, tier, path_patterns
+        Optional: role_description, tier, path_patterns, profile
 
     Args:
         session_id: Your session ID
@@ -241,6 +249,13 @@ async def memory_project(
             separate action (see decommission).
         purpose: For add_agent/update_agent — a short why-this-agent-exists note,
             useful for temp agents whose reason for being is time-bounded.
+        stack: For set_stack — the project's technologies.
+        profile: For update_agent — the agent profile (design:agent-roles-v0
+            §2): {roles, tech, runtime{harness, backend, base_url, model_map,
+            api_key_ref}, context_budget, schedule, machine, working_dir,
+            delivery}. Replaces the stored profile; {} clears it. roles/tech
+            here are used when the agent's start_session omits them. Never
+            put a secret in it (api_key_ref is a reference).
     """
     error = require_session(session_id)
     if error:
@@ -330,6 +345,26 @@ async def memory_project(
             "owner": owner
         })
 
+    # -- SET_STACK --
+    elif action == "set_stack":
+        if not name or stack is None:
+            return json.dumps({"error": "name (project) and stack (list) required for set_stack"})
+        project_name = name.lower().replace("-", "_").replace(" ", "_")
+        if not _caller_is_admin(project_name):
+            return json.dumps({"error": f"Permission denied. Only project admins can set the stack. You are '{caller}'."})
+        from shared_memory.roles import TECH_ALIASES, normalize_names
+        clean_stack, alias_notes = normalize_names(stack, TECH_ALIASES)
+        result = db.projects.update_one(
+            {"name": project_name},
+            {"$set": {"stack": clean_stack, "updated_at": now}}
+        )
+        if result.matched_count == 0:
+            return json.dumps({"error": f"Project '{project_name}' not found"})
+        out = {"status": "stack_set", "project": project_name, "stack": clean_stack}
+        if alias_notes:
+            out["aliases_applied"] = alias_notes
+        return json.dumps(out)
+
     # -- GET --
     elif action == "get":
         if not name:
@@ -357,6 +392,7 @@ async def memory_project(
             "display_name": project.get("display_name", project_name),
             "admins": project.get("admins", []),
             "owner": project.get("owner"),
+            **({"stack": project["stack"]} if project.get("stack") else {}),
             "created_by": project.get("created_by"),
             "agent_count": len(agents),
             "agents": agents
@@ -538,6 +574,12 @@ async def memory_project(
             update_fields["sunset"] = sunset
         if purpose is not None:
             update_fields["purpose"] = purpose
+        if profile is not None:
+            from shared_memory.roles import clean_profile
+            clean, perr = clean_profile(profile)
+            if perr:
+                return json.dumps({"error": perr})
+            update_fields["profile"] = clean
         # Coordinator-side alias management (backlog_00c137c09daa): same
         # persist path as start_session's self-declared aliases, same
         # collision checks. None = untouched; [] = clear.
