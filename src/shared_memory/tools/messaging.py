@@ -695,6 +695,26 @@ def _set_action_message_expiry(db, message_id):
         pass
 
 
+def find_duplicate_send(db, to_instance, to_project, from_instance, message,
+                        in_response_to, now):
+    """An identical send from the same sender to the same target in the last
+    5 minutes, or None.
+
+    The parent is part of the key: two DIFFERENT questions answered with the
+    same text ("4") are two replies, not a duplicate (coordinator@apron
+    msg_b07ab108777c). A send with no in_response_to only matches other
+    parentless sends (Mongo None matches a missing field).
+    """
+    return db.messages.find_one({
+        "to_instance": to_instance,
+        "to_project": to_project,
+        "from_instance": from_instance,
+        "message": message,
+        "in_response_to": in_response_to or None,
+        "created_at": {"$gte": now - timedelta(minutes=5)},
+    })
+
+
 @mcp.tool()
 async def memory_send_message(
     session_id: str,
@@ -853,14 +873,9 @@ async def memory_send_message(
 
     # ── Dedup check ──
     # Reject identical messages to same target within 5 minutes
-    dedup_window = now - timedelta(minutes=5)
-    existing_msg = db.messages.find_one({
-        "to_instance": to_instance,
-        "to_project": normalized_project,
-        "from_instance": session_info["claude_instance"],
-        "message": message,
-        "created_at": {"$gte": dedup_window}
-    })
+    existing_msg = find_duplicate_send(
+        db, to_instance, normalized_project, session_info["claude_instance"],
+        message, in_response_to, now)
     if existing_msg:
         return json.dumps({
             "error": "Duplicate message detected. An identical message was sent to this target within the last 5 minutes.",
