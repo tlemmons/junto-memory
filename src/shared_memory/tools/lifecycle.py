@@ -158,7 +158,10 @@ async def _locate_doc(chroma, session_id, doc_id, project):
         if session_project:
             sp = normalize_project(session_project)
             candidates.append((sp, await get_project_collection(chroma, sp)))
-        for shared_name in ["patterns", "context"]:
+        # "scoped" = role/tech-scoped records (design:agent-roles-v0 §6).
+        # Without it no tool could archive or supersede one: the locate-on-miss
+        # hint said "retry with project omitted" to a caller who already had.
+        for shared_name in ["patterns", "context", "scoped"]:
             candidates.append((f"shared:{shared_name}",
                                await get_shared_collection(chroma, shared_name)))
 
