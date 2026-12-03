@@ -164,6 +164,15 @@ def test_pull_never_replicates_backlog_ops():
     assert result["next_cursor"] == {"central": 4}
 
 
+def test_pull_never_replicates_role_tech_scoped_records():
+    """design:agent-roles-v0 §6c: ops on shared_scoped stay on this server."""
+    scoped = {"collection": "shared_scoped", "doc_id": "learning_x"}
+    rows = [_op(1), _op(2, ref=scoped), _op(3, op_type="doc.status_changed", ref=scoped), _op(4)]
+    result = sync_tool._pull_op_log(_FakeDB(rows), cursors={}, limit=500, projects=None)
+    assert [o["seq"] for o in result["ops"]] == [1, 4]
+    assert result["next_cursor"] == {"central": 4}
+
+
 def test_pull_advances_past_cursor():
     rows = [_op(s) for s in [1, 2, 3, 4, 5]]
     db = _FakeDB(rows)

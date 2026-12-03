@@ -54,7 +54,11 @@ from shared_memory.op_log import (
     claim_or_verify_state_owner,
     is_valid_op_type,
 )
+from shared_memory.roles import SCOPED_COLLECTION
 from shared_memory.state import active_sessions
+
+# Chroma collections whose ops never replicate (design:agent-roles-v0 §6c).
+LOCAL_ONLY_COLLECTIONS = frozenset({SCOPED_COLLECTION})
 
 log = logging.getLogger(__name__)
 
@@ -114,7 +118,10 @@ def _pull_op_log(
     for origin in sorted(known_origins):
         cur = int(cursors.get(origin, 0))
         query: Dict[str, Any] = {"origin": origin, "seq": {"$gt": cur},
-                                 "op_type": {"$nin": sorted(LOCAL_ONLY_OP_TYPES)}}
+                                 "op_type": {"$nin": sorted(LOCAL_ONLY_OP_TYPES)},
+                                 # Role/tech-scoped records stay on this server
+                                 # in v0 (design:agent-roles-v0 §6c).
+                                 "ref.collection": {"$nin": sorted(LOCAL_ONLY_COLLECTIONS)}}
 
         if projects:
             query["$or"] = [
@@ -412,6 +419,15 @@ async def _push_ops(
                 "op_id": op["_id"],
                 "disposition": "rejected",
                 "reason": f"local_only: {op['op_type']} is not replicated",
+            })
+            rejected_count += 1
+            continue
+        _ref_coll = (op.get("ref") or {}).get("collection")
+        if _ref_coll in LOCAL_ONLY_COLLECTIONS:
+            results.append({
+                "op_id": op["_id"],
+                "disposition": "rejected",
+                "reason": f"local_only: collection {_ref_coll} is not replicated",
             })
             rejected_count += 1
             continue

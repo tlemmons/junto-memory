@@ -28,10 +28,12 @@ GLOBAL_WRITE_REFUSAL = (
 )
 
 
-def get_guidelines_for_session(project: str = None) -> list:
+def get_guidelines_for_session(project: str = None, roles: list = None) -> list:
     """Fetch all applicable guidelines for a session.
 
-    Returns global guidelines + project-specific guidelines, sorted by priority.
+    Returns global + role (scope "role:<name>", design:agent-roles-v0) +
+    project guidelines, sorted by priority. Each row's `scope` names its layer;
+    precedence on a conflict is project > role > global.
     Called internally by memory_start_session.
     """
     db = get_mongo()
@@ -56,6 +58,16 @@ def get_guidelines_for_session(project: str = None) -> list:
             guidelines.append({
                 "name": doc["name"],
                 "scope": f"project:{project}",
+                "rule": doc["rule"],
+                "priority": doc.get("priority", 50),
+            })
+
+    # Role guidelines (one layer per declared role)
+    for role in roles or []:
+        for doc in db.guidelines.find({"scope": f"role:{role}", "active": True}).sort("priority", 1):
+            guidelines.append({
+                "name": doc["name"],
+                "scope": f"role:{role}",
                 "rule": doc["rule"],
                 "priority": doc.get("priority", 50),
             })
@@ -148,14 +160,31 @@ async def memory_guidelines(
         name: Guideline name (e.g., "freshness_check", "function_registry").
             Unique per scope: the same name can be set once in each project.
         rule: The behavioral rule text. Be explicit — agents will follow this literally.
-        scope: "global" (all projects) or a project name for project-specific rules
+        scope: "global" (all projects), a project name for project-specific rules,
+            or "role:<name>" for every agent holding that role in any project
+            (design:agent-roles-v0; Tom approves role rules like global ones)
         priority: 1-100, lower = shown first. Default 50.
     """
     db = get_mongo()
     if db is None:
         return json.dumps({"error": "MongoDB not available"})
 
-    normalized_scope = scope.lower().replace("-", "_").replace(" ", "_")
+    if (scope or "").strip().lower().startswith(("role:", "tech:")):
+        # design:agent-roles-v0: role layer. Same name normalization as
+        # start_session's roles, so "role:Tester" lands on "role:qa".
+        from shared_memory import roles as roles_mod
+        try:
+            _kind, _rname = roles_mod.parse_scope(
+                scope, roles_mod.load_registry(db), known_only=(action == "set"))
+        except ValueError as e:
+            return json.dumps({"error": str(e)})
+        if _kind != "role":
+            return json.dumps({"error": "tech-scoped guidelines are not supported "
+                                        "(design:agent-roles-v0 §4); use scope='role:<name>' "
+                                        "or record a tech-scoped learning"})
+        normalized_scope = f"role:{_rname}"
+    else:
+        normalized_scope = scope.lower().replace("-", "_").replace(" ", "_")
 
     if action == "list":
         query = {}

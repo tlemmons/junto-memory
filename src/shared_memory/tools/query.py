@@ -8,6 +8,7 @@ from typing import List
 from mcp.server.fastmcp import Context
 
 from shared_memory import chunk_index, query_config, rerank
+from shared_memory import roles as roles_mod
 from shared_memory.app import mcp
 from shared_memory.auth import collection_allowed, project_allowed, scoped_projects
 from shared_memory.clients import get_chroma, get_mongo
@@ -181,13 +182,24 @@ async def memory_query(
     # down, re-applies today's floors and per-collection caps).
     _rr = rerank.enabled_for(_qcfg)
 
-    async def _vscan(col, n):
+    async def _vscan(col, n, where=None):
         """(results, chunked): chunk lane when usable, else the MiniLM query."""
+        where = where_clause if where is None else where
         if _cvec is not None:
-            got = await chunk_index.scan(col, _cvec, n, where_clause)
+            got = await chunk_index.scan(col, _cvec, n, where)
             if got is not None:
                 return got, True
-        return await col.query(**query_kwargs(query, _qvec), n_results=n, where=where_clause), False
+        return await col.query(**query_kwargs(query, _qvec), n_results=n, where=where), False
+
+    # Role/tech-scoped records (design:agent-roles-v0 §6): searched only for
+    # the scope keys this session declared; nobody else ever sees them.
+    _sinfo = active_sessions[session_id]
+    _scope_keys = roles_mod.scope_keys(_sinfo.get("roles") or [], _sinfo.get("tech") or [])
+    _scoped_where = None
+    if _scope_keys:
+        _conds = [{k: v} for k, v in where_filter.items()]
+        _conds.append({"scope_key": {"$in": _scope_keys}})
+        _scoped_where = {"$and": _conds} if len(_conds) > 1 else _conds[0]
 
     # Search project collection if specified
     if project:
@@ -308,7 +320,9 @@ async def memory_query(
         # Shared results need higher relevance to be included (reduces noise)
         shared_threshold = MIN_RELEVANCE_THRESHOLD + 0.1  # 40% for shared
 
-        for shared_name in ["patterns", "context"]:
+        _buckets = ["patterns", "context"] + ([roles_mod.SCOPED_BUCKET] if _scope_keys else [])
+        for shared_name in _buckets:
+            _is_scoped = shared_name == roles_mod.SCOPED_BUCKET
             try:
                 shared = await get_shared_collection(chroma, shared_name)
                 if _qvec is None:
@@ -317,7 +331,8 @@ async def memory_query(
                     _qvec = await embed_query_once(shared, query)
                 # Max 2 from each shared collection
                 shared_results, _chunked = await _vscan(
-                    shared, rerank.POOL_SHARED if _rr else min(2, limit))
+                    shared, rerank.POOL_SHARED if _rr else min(2, limit),
+                    _scoped_where if _is_scoped else None)
                 _shared_min = (_chunk_min + 0.1) if _chunked else shared_threshold
 
                 if shared_results["documents"] and shared_results["documents"][0]:
@@ -346,7 +361,8 @@ async def memory_query(
                         staleness = format_staleness_warning(meta)
 
                         results.append({
-                            "source": f"shared:{shared_name}",
+                            "source": (meta.get("scope_key") or f"shared:{shared_name}")
+                                      if _is_scoped else f"shared:{shared_name}",
                             "id": doc_id,
                             "title": meta.get("title", "Untitled"),
                             "type": meta.get("type"),
@@ -361,6 +377,8 @@ async def memory_query(
                             "warning": staleness if staleness else None,
                             **version_labels(meta.get("tags")),
                         })
+                        if _is_scoped and meta.get("origin_project"):
+                            results[-1]["origin_project"] = meta["origin_project"]
                         if _rr:
                             results[-1].update(_sim=relevance, _min=_shared_min, _cap_key=shared_name,
                                                _text=rerank.doc_text(meta.get("title", ""), doc),
@@ -385,7 +403,8 @@ async def memory_query(
         _pool = [r for r in results if r.get("match") != "exact"]
         _exact_rows = [r for r in results if r.get("match") == "exact"]
         _scores = await rerank.score(query, [r["_text"] for r in _pool])
-        _caps = {"project": limit, "patterns": min(2, limit), "context": min(2, limit)}
+        _caps = {"project": limit, "patterns": min(2, limit), "context": min(2, limit),
+                 roles_mod.SCOPED_BUCKET: min(2, limit)}
         _kept = rerank.apply(_pool, _scores, float(_qcfg.get("rerank_min", 0.5)), _caps)
         if _scores is not None:
             rerank_dropped = len(_pool) - len(_kept)
