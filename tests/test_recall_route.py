@@ -304,6 +304,17 @@ def test_recall_event_logged_on_hits_only(stub, monkeypatch):
     assert not logged  # count=0 -> no event row
 
 
+def test_log_false_skips_recall_event(stub, monkeypatch):
+    """interface:recall-v0 1.7.0: replay/eval traffic opts out of recall_events
+    so pull-through stats stay real; the response is unchanged."""
+    import shared_memory.recall_metrics as rm
+    logged = []
+    monkeypatch.setattr(rm, "log_recall_event", lambda *a, **kw: logged.append(a))
+    _, payload = _run(m._recall_payload({"project": "junto", "query": "x", "agent": "coord",
+                                         "log": False}, None))
+    assert payload["count"] >= 1 and not logged
+
+
 def test_age_days_on_snippets(stub):
     _, payload = _run(m._recall_payload({"project": "junto", "query": "x"}, None))
     assert payload["snippets"] and all("age_days" in s for s in payload["snippets"])
