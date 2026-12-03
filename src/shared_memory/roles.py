@@ -30,7 +30,8 @@ SCOPE_KINDS = ("role", "tech")
 
 # The roles seeded into an EMPTY role_registry (Tom approved this list
 # 2026-12-03). After seeding, the collection is the source of truth: edit roles
-# with memory_admin role_* or the /admin Roles tab, not here.
+# with memory_admin role_* or the /admin Roles tab, not here. (machine was
+# split out of ops by Tom later on 2026-12-03.)
 #   name: (description, aliases, technical)
 # technical=False roles do not inherit the project's tech stack.
 DEFAULT_ROLES: Dict[str, Tuple[str, List[str], bool]] = {
@@ -41,7 +42,12 @@ DEFAULT_ROLES: Dict[str, Tuple[str, List[str], bool]] = {
     "qa": ("Tests and verifies work; finds defects.",
            ["tester", "test", "testing", "quality"], True),
     "reviewer": ("Reviews other agents' changes before they land.", ["review"], True),
-    "ops": ("Deploys, runs and monitors infrastructure.", ["devops", "sre", "infra"], True),
+    "ops": ("DevOps: builds, CI/CD, deploys, releases, backups and service monitoring. "
+            "Machine control (hosts, reboots, hypervisors) is the machine role.",
+            ["devops", "sre", "infra"], True),
+    "machine": ("Controls an actual machine: host/hypervisor avatars, OS updates, reboots, "
+                "VMs and containers, hardware and watchdogs.",
+                ["host", "host-avatar", "sysadmin", "hypervisor"], True),
     "coordinator": ("Routes work between agents and tracks a project's state.",
                     ["coord", "lead"], True),
     "support": ("Answers users and triages their problems.", ["helpdesk"], False),

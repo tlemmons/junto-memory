@@ -43,9 +43,10 @@ def db():
 # ---------------------------------------------------------------------------
 # pure: the default registry
 
-def test_default_list_is_the_approved_eight():
+def test_default_list_is_the_approved_nine():
     assert roles_mod.DEFAULT_REGISTRY.names() == sorted(
-        ["coder", "architect", "qa", "reviewer", "ops", "coordinator", "support", "writer"])
+        ["coder", "architect", "qa", "reviewer", "ops", "machine", "coordinator", "support", "writer"])
+    assert roles_mod.DEFAULT_REGISTRY.resolve("host") == "machine"
 
 
 def test_unknown_role_dropped_at_session_start_with_valid_list():
@@ -83,10 +84,10 @@ def test_profile_with_unknown_role_is_refused():
 def test_seeds_empty_collection_once(db):
     reg = roles_mod.load_registry(db)
     assert reg.names() == roles_mod.DEFAULT_REGISTRY.names()
-    assert db.role_registry.count_documents({}) == 8
+    assert db.role_registry.count_documents({}) == 9
     roles_mod.set_role_status(db, "writer", "retired", "tom")
     reg = roles_mod.load_registry(db)  # must NOT re-seed writer
-    assert "writer" not in reg.names() and db.role_registry.count_documents({}) == 8
+    assert "writer" not in reg.names() and db.role_registry.count_documents({}) == 9
 
 
 def test_add_update_retire_reactivate(db):
