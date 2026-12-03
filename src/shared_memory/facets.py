@@ -42,6 +42,7 @@ import asyncio
 import logging
 import os
 import re
+import time
 from typing import Dict, List, Optional
 
 from shared_memory import claim_gate
@@ -399,6 +400,9 @@ async def _extract_and_store(db, collection, doc_id: str, title: str,
                              details: str) -> None:
     """The whole pipeline for one learning. Runs detached from the recording
     request — every failure logs and dies quietly here."""
+    started = time.monotonic()
+    calls = 0
+    ok = False
     try:
         import httpx  # lazy, mirrors the gate
 
@@ -407,6 +411,7 @@ async def _extract_and_store(db, collection, doc_id: str, title: str,
             # claim: the gate may have already extracted+cached it this write.
             claim = claim_gate._cached_claim(db, doc_id)
             if not claim:
+                calls += 1
                 claim = await claim_gate.extract_claim(client, title, details,
                                                       task=_facets_task())
                 if claim:
@@ -426,6 +431,7 @@ async def _extract_and_store(db, collection, doc_id: str, title: str,
                 _tags = ((_got.get("metadatas") or [{}])[0] or {}).get("tags")
             except Exception:
                 pass
+            calls += 3
             operation = await extract_operation(client, title, details, _tags)
             shelf_life = await extract_shelf_life(client, title, details)
             trigger = await extract_trigger(client, title, details)
@@ -438,12 +444,32 @@ async def _extract_and_store(db, collection, doc_id: str, title: str,
         })
         if operation:
             await _mirror_operation_to_chroma(collection, doc_id, operation)
+        ok = True
         logger.info(
             "facets: stored for %s (operation=%s shelf_life=%s triggers=%d)",
             doc_id, operation, shelf_life, len(trigger),
         )
     except Exception as e:  # noqa: BLE001 - advisory path
         logger.warning("facets: extraction failed for %s (%s) — skipped", doc_id, e)
+    finally:
+        _log_cost(db, doc_id, calls, time.monotonic() - started, ok)
+
+
+def _log_cost(db, doc_id: str, calls: int, seconds: float, ok: bool) -> None:
+    """One facets_cost_log row per pipeline run: how many local-model calls it
+    made and how long it took (design:facets-ablation-v0 asks what facets
+    cost). Best-effort; a 90-day TTL index keeps it bounded."""
+    if db is None:
+        return
+    try:
+        from shared_memory.helpers import utc_now
+        col = db.facets_cost_log
+        col.create_index("ts", expireAfterSeconds=90 * 86400)
+        col.insert_one({"ts": utc_now(), "doc_id": doc_id, "calls": calls,
+                        "seconds": round(seconds, 2), "ok": ok,
+                        "model": claim_gate._extract_model()})
+    except Exception as e:  # noqa: BLE001 - metrics only
+        logger.debug("facets: cost log write failed (%s)", e)
 
 
 def schedule_facet_extraction(db, collection, doc_id: str, title: str,
