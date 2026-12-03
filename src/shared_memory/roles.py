@@ -51,6 +51,9 @@ DEFAULT_ROLES: Dict[str, Tuple[str, List[str], bool]] = {
     "coordinator": ("Routes work between agents and tracks a project's state.",
                     ["coord", "lead"], True),
     "support": ("Answers users and triages their problems.", ["helpdesk"], False),
+    "marketing": ("Marketing: page layout and planning, copy, campaigns, ads and brand "
+                  "consistency. Simple web pages count; the web how-to lives in tech:web.",
+                  ["ads", "campaigns", "growth"], False),
     "writer": ("Writes docs, copy and other prose.", ["docs", "content", "copywriter"], False),
 }
 
@@ -61,13 +64,17 @@ TECH_ALIASES: Dict[str, str] = {
     "golang": "go", "js": "javascript", "ts": "typescript", "py": "python",
     "node": "nodejs", "node.js": "nodejs", ".net": "dotnet",
     "mongo": "mongodb", "postgres": "postgresql",
+    # One umbrella for web work (Tom 2026-12-03): layout, html, css, images,
+    # front ends. Split css/images out later only if web lessons get noisy.
+    "frontend": "web", "front-end": "web", "webdev": "web", "website": "web",
+    "html": "web", "css": "web",
 }
 
 # Tech names the librarian treats as normal. Anything else in use is flagged
 # (tech_usage), never refused: tech is an open set (Tom 2026-12-03).
 KNOWN_TECH = frozenset({
     "csharp", "dotnet", "aspnet", "go", "python", "javascript", "typescript",
-    "nodejs", "react", "vue", "svelte", "nextjs", "html", "css", "java",
+    "nodejs", "react", "vue", "svelte", "nextjs", "web", "java",
     "kotlin", "swift", "rust", "c", "cpp", "php", "ruby", "bash", "powershell",
     "sql", "mongodb", "postgresql", "mysql", "sqlite", "redis", "chromadb",
     "docker", "kubernetes", "terraform", "aws", "azure", "gcp", "linux",

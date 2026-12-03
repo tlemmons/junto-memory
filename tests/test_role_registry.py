@@ -43,9 +43,11 @@ def db():
 # ---------------------------------------------------------------------------
 # pure: the default registry
 
-def test_default_list_is_the_approved_nine():
+def test_default_list_is_the_approved_ten():
     assert roles_mod.DEFAULT_REGISTRY.names() == sorted(
-        ["coder", "architect", "qa", "reviewer", "ops", "machine", "coordinator", "support", "writer"])
+        ["coder", "architect", "qa", "reviewer", "ops", "machine", "coordinator", "support",
+         "writer", "marketing"])
+    assert "marketing" in roles_mod.DEFAULT_REGISTRY.non_technical
     assert roles_mod.DEFAULT_REGISTRY.resolve("host") == "machine"
 
 
@@ -56,7 +58,7 @@ def test_unknown_role_dropped_at_session_start_with_valid_list():
 
 
 def test_only_unknown_roles_means_no_role_and_stack_inherited():
-    roles, tech, _ = roles_mod.resolve_scopes(["marketing"], None, None, ["go"])
+    roles, tech, _ = roles_mod.resolve_scopes(["bogus-role"], None, None, ["go"])
     assert roles == [] and tech == ["go"]
 
 
@@ -84,31 +86,31 @@ def test_profile_with_unknown_role_is_refused():
 def test_seeds_empty_collection_once(db):
     reg = roles_mod.load_registry(db)
     assert reg.names() == roles_mod.DEFAULT_REGISTRY.names()
-    assert db.role_registry.count_documents({}) == 9
+    assert db.role_registry.count_documents({}) == 10
     roles_mod.set_role_status(db, "writer", "retired", "tom")
     reg = roles_mod.load_registry(db)  # must NOT re-seed writer
-    assert "writer" not in reg.names() and db.role_registry.count_documents({}) == 9
+    assert "writer" not in reg.names() and db.role_registry.count_documents({}) == 10
 
 
 def test_add_update_retire_reactivate(db):
-    assert "error" in roles_mod.upsert_role(db, "marketing", "", None, None, "tom")
-    out = roles_mod.upsert_role(db, "marketing", "Markets the product.", ["growth"], False, "tom")
-    assert out["ok"] and out["role"]["technical"] is False and out["role"]["aliases"] == ["growth"]
+    assert "error" in roles_mod.upsert_role(db, "sales", "", None, None, "tom")
+    out = roles_mod.upsert_role(db, "sales", "Markets the product.", ["selling"], False, "tom")
+    assert out["ok"] and out["role"]["technical"] is False and out["role"]["aliases"] == ["selling"]
     reg = roles_mod.load_registry(db)
-    assert reg.resolve("Growth") == "marketing" and "marketing" in reg.non_technical
+    assert reg.resolve("Selling") == "sales" and "sales" in reg.non_technical
     # alias collision with another role is refused
-    assert "already belongs" in roles_mod.upsert_role(db, "marketing", None, ["tester"], None, "tom")["error"]
+    assert "already belongs" in roles_mod.upsert_role(db, "sales", None, ["tester"], None, "tom")["error"]
     # a name that is another role's alias is refused
     assert "already an alias" in roles_mod.upsert_role(db, "tester", "x", None, None, "tom")["error"]
     # update keeps fields not passed
-    roles_mod.upsert_role(db, "marketing", "Markets it.", None, None, "tom")
-    row = db.role_registry.find_one({"_id": "marketing"})
-    assert row["aliases"] == ["growth"] and row["technical"] is False
-    roles_mod.set_role_status(db, "marketing", "retired", "tom")
+    roles_mod.upsert_role(db, "sales", "Markets it.", None, None, "tom")
+    row = db.role_registry.find_one({"_id": "sales"})
+    assert row["aliases"] == ["selling"] and row["technical"] is False
+    roles_mod.set_role_status(db, "sales", "retired", "tom")
     with pytest.raises(ValueError):
-        roles_mod.parse_scope("role:marketing", roles_mod.load_registry(db))
-    roles_mod.set_role_status(db, "marketing", "active", "tom")
-    assert "marketing" in roles_mod.load_registry(db).names()
+        roles_mod.parse_scope("role:sales", roles_mod.load_registry(db))
+    roles_mod.set_role_status(db, "sales", "active", "tom")
+    assert "sales" in roles_mod.load_registry(db).names()
     actions = [c["action"] for c in db.config_changes.find({"section": "roles"}).sort("ts", 1)]
     assert actions == ["add", "update", "retire", "reactivate"]
 
@@ -143,7 +145,7 @@ def test_set_agent_roles(db):
     assert admin_ui.set_agent_roles(db, "t", {"project": "nimbus", "agent": "b", "roles": ["ops"]})["ok"]
     assert db.registered_agents.find_one({"name": "b"})["profile"] == {"roles": ["ops"]}
     assert "unknown role" in admin_ui.set_agent_roles(
-        db, "t", {"project": "nimbus", "agent": "a", "roles": ["growth"]})["error"]
+        db, "t", {"project": "nimbus", "agent": "a", "roles": ["bogus-role"]})["error"]
     assert "no roster row" in admin_ui.set_agent_roles(
         db, "t", {"project": "nimbus", "agent": "zz", "roles": []})["error"]
 
@@ -164,3 +166,9 @@ def test_add_on_fresh_db_does_not_overwrite_a_seeded_default(db):
     assert "already exists" in out["error"]
     assert db.role_registry.find_one({"_id": "qa"})["description"].startswith("Tests and verifies")
     assert "add it instead" in roles_mod.upsert_role(db, "nope", "d", None, None, "t", mode="update")["error"]
+
+
+def test_web_is_the_umbrella_tech():
+    assert roles_mod.resolve_scopes(["marketing"], ["HTML", "css", "website"], None, None)[:2] == (
+        ["marketing"], ["web"])
+    assert roles_mod.parse_scope("tech:frontend") == ("tech", "web")
