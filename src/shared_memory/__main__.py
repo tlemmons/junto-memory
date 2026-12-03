@@ -287,6 +287,9 @@ async def _recall_payload(body, api_key, via_tunnel=False):
     if scope not in RECALL_SCOPE_TYPES:
         return 400, {"error": f"'scope' must be one of {sorted(RECALL_SCOPE_TYPES)}"}
     agent = (body.get("agent") or "").strip() or None
+    # interface:recall-v0 1.7.0: replays/evals pass "log": false so their
+    # synthetic traffic stays out of recall_events (pull-through stats).
+    log_event = body.get("log", True) is not False
 
     k_raw = body.get("k")
     try:
@@ -484,7 +487,7 @@ async def _recall_payload(body, api_key, via_tunnel=False):
             c["shape"] = shape
         snippets.append(c)
 
-    if snippets:
+    if snippets and log_event:
         from shared_memory.recall_metrics import log_recall_event
         log_recall_event(mongo, project, agent, [s["id"] for s in snippets], floor,
                          scores=[s["score"] for s in snippets], query=qtext,
