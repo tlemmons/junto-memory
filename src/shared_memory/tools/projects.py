@@ -575,8 +575,8 @@ async def memory_project(
         if purpose is not None:
             update_fields["purpose"] = purpose
         if profile is not None:
-            from shared_memory.roles import clean_profile
-            clean, perr = clean_profile(profile)
+            from shared_memory.roles import clean_profile, load_registry
+            clean, perr = clean_profile(profile, load_registry(db))
             if perr:
                 return json.dumps({"error": perr})
             update_fields["profile"] = clean

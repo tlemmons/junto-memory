@@ -53,7 +53,7 @@ def test_resolve_profile_then_stack_inheritance():
     # no role at all still inherits (most likely a coder)
     assert roles_mod.resolve_scopes(None, None, None, ["go"])[1] == ["go"]
     # a non-technical role does not
-    assert roles_mod.resolve_scopes(["marketing"], None, None, ["go"])[1] == []
+    assert roles_mod.resolve_scopes(["support"], None, None, ["go"])[1] == []
     # profile tech beats stack; explicit [] beats both
     assert roles_mod.resolve_scopes(None, None, {"tech": ["python"]}, ["go"])[1] == ["python"]
     assert roles_mod.resolve_scopes(None, [], {"tech": ["python"]}, ["go"])[1] == []

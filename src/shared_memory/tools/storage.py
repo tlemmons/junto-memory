@@ -45,7 +45,9 @@ def _resolve_write_scope(scope, project, session_info):
     record itself is filed to shared_scoped, not the project collection).
     """
     try:
-        kind, name = roles_mod.parse_scope(scope)
+        registry = (roles_mod.load_registry(get_mongo())
+                    if str(scope or "").strip().lower().startswith("role:") else None)
+        kind, name = roles_mod.parse_scope(scope, registry)
     except ValueError as e:
         return None, None, project, str(e)
     session_project = normalize_project(session_info.get("project") or "") or None

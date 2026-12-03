@@ -657,7 +657,8 @@ async def memory_start_session(
     # the registered profile, then (tech only) the project stack.
     from shared_memory import roles as roles_mod
     _roles, _tech, _role_warnings = roles_mod.resolve_scopes(
-        roles, tech, _agent_profile, _project_stack)
+        roles, tech, _agent_profile, _project_stack,
+        roles_mod.load_registry(get_mongo()) if (roles or (_agent_profile or {}).get("roles")) else None)
     _runtime = _clean_runtime(runtime)
     if runtime is not None and _runtime is None:
         _role_warnings.append("runtime must be an object of simple values; not stored")

@@ -174,7 +174,8 @@ async def memory_guidelines(
         # start_session's roles, so "role:Tester" lands on "role:qa".
         from shared_memory import roles as roles_mod
         try:
-            _kind, _rname = roles_mod.parse_scope(scope)
+            _kind, _rname = roles_mod.parse_scope(
+                scope, roles_mod.load_registry(db), known_only=(action == "set"))
         except ValueError as e:
             return json.dumps({"error": str(e)})
         if _kind != "role":
