@@ -262,10 +262,12 @@ async def memory_start_session(
             unchanged stub instead of the full rules. Never pass it after
             /clear. (interface:start-session-guidelines-held-v0)
         roles: The KIND of work you do, e.g. ["coder"] or ["qa"]
-            (design:agent-roles-v0). Declared like a project: any name works.
+            (design:agent-roles-v0). Roles are a FIXED list (memory_admin
+            role_list; aliases like "tester" resolve). An unknown role is
+            dropped with a role_warnings line; the session still starts.
             Selects role guidelines, role skills and role learnings. Omit to
             use your registered profile's roles (or none). One role per agent
-            is the recommended practice.
+            is standard practice.
         tech: Technologies you work in, e.g. ["csharp", "typescript"]. Omit to
             inherit the project's registered stack (technical roles only).
         runtime: What you run on, e.g. {"harness": "claude-code", "model":
