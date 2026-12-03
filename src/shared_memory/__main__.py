@@ -205,25 +205,27 @@ def _recall_excluded(doc_id, meta, agent):
     return False
 
 
-def _recall_one_line(claim, content, shape=None):
-    """Header summary for a /recall snippet: claim facet when the doc has one
-    (the better assertion surface), else the content head. <= ~120 chars,
-    single line, never the body (contract: HEADERS ONLY).
+def _recall_one_line(content, shape=None, title=None):
+    """Header summary for a /recall snippet: the content head (body text after
+    a leading '# <title>' line). <= ~120 chars, single line, never the body
+    (contract: HEADERS ONLY).
 
-    `shape` (facets.modality_shape) prefixes an OPEN-THE-BODY marker. It goes
-    INSIDE one_line rather than only into a sibling key on purpose: sub's T1
-    rater sees `"[{type}] {title} — {one_line}"` as its ONLY view of a
-    candidate (msg_2fc9301c8663), so a sibling key would require consumer code
-    changes to have any effect, while a prefix reaches every consumer that
-    exists today — including human readers — with none. The sibling key ships
-    too, for consumers that later want to branch on it.
+    Was the CLAIM facet when one existed. design:facets-ablation-v0 (Tom
+    2026-12-03, learning_09b732e5f28c47c8): an Opus reader picked memories at
+    least as well from the content head (F1 0.770 vs 0.732, 3x fewer wasted
+    opens), and the content head needs no model, so recall no longer reads
+    facets.
 
-    The prefix eats into the 120-char budget rather than extending it: the
-    flag matters more than the last dozen characters of a claim, and growing
-    the cap would break the contract's header-size expectation.
+    `shape` (facets.modality_shape) prefixes an OPEN-THE-BODY marker INSIDE
+    one_line: some consumers see `"[{type}] {title} — {one_line}"` as their
+    ONLY view of a candidate (msg_2fc9301c8663), so a prefix reaches every
+    consumer with no code change. It eats into the 120-char budget rather
+    than extending it.
     """
-    src = (claim or "").strip() or " ".join((content or "").split())
-    src = " ".join(src.split())
+    lines = (content or "").splitlines()
+    if title and lines and lines[0].lstrip("#").strip() == title.strip():
+        lines = lines[1:]
+    src = " ".join(" ".join(lines).split())
     prefix = f"⚠{SHAPE_LABELS[shape]} — open body · " if shape else ""
     budget = 120 - len(prefix)
     if len(src) > budget:
@@ -467,18 +469,7 @@ async def _recall_payload(body, api_key, via_tunnel=False):
                                         else 0)))
     candidates = candidates[:max(0, k - len(lexical))] + lexical
 
-    # one_line: claim facet when present (mongo best-effort), else content head.
-    claims = {}
-    try:
-        from shared_memory.facets import get_facets_for_ids
-        claims = {
-            doc_id: f.get("claim")
-            for doc_id, f in get_facets_for_ids(
-                mongo, [c["id"] for c in candidates]).items()
-        }
-    except Exception:
-        pass
-
+    # one_line: the content head (design:facets-ablation-v0; no facets read).
     snippets = []
     for c in candidates:
         content = c.pop("_content")
@@ -487,7 +478,7 @@ async def _recall_payload(body, api_key, via_tunnel=False):
         # fetch, no stored field, and it therefore covers the whole historical
         # corpus without a backfill.
         shape = modality_shape(c.get("title", ""), content)
-        c["one_line"] = _recall_one_line(claims.get(c["id"]), content, shape)
+        c["one_line"] = _recall_one_line(content, shape, c.get("title"))
         c["age_days"] = _recall_age_days(c.get("updated"))
         if shape:
             c["shape"] = shape
