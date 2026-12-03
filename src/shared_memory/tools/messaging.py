@@ -6,7 +6,7 @@ import logging
 import re
 import uuid
 from datetime import timedelta
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Optional, Set
 
 from mcp.server.fastmcp import Context
 from mcp.shared.message import SessionMessage
@@ -288,6 +288,28 @@ def _add_lane_fields(entry: Dict[str, Any]) -> None:
     lane, tier = classify_lane(entry.get("category", "info"), entry.get("obligation"))
     entry["lane"] = lane
     entry["tier"] = tier
+
+
+def message_access_error(doc: Dict[str, Any], my_instance: str, my_project: str) -> Optional[str]:
+    """Why a NON-admin caller may not read `doc` by id, or None if they may.
+
+    The rule is an ADDRESSEE check (instance and project must both match, or
+    the message is a broadcast), not a role gate. The error names both
+    identities: the role-only wording made mis-registered agents (e.g. a
+    session that resolved to 'unknown') conclude the parameter is admin-only
+    (learning_cee188d6fe66d244, superseded by learning_1b6fda68b0e7f5ca).
+    Shared by memory_get_messages(message_id=) and memory_get_by_id(msg_*).
+    """
+    msg_to = doc.get("to_instance", doc.get("to", ""))
+    msg_project = doc.get("to_project", "")
+    who = (f" You are {my_instance}@{my_project}; this message is addressed to "
+           f"{msg_to}@{msg_project or '?'}. If that is you, your session is registered "
+           "under the wrong name or project: re-run memory_start_session.")
+    if msg_to != my_instance and msg_to != "*":
+        return "Permission denied. Only admins/coordinators can view other agents' messages." + who
+    if msg_project and msg_project != my_project:
+        return "Permission denied. Message belongs to a different project." + who
+    return None
 
 
 def _message_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
@@ -1304,12 +1326,9 @@ async def memory_get_messages(
             return json.dumps({"error": f"Message '{message_id}' not found"})
         # Non-admins can only see their own messages
         if not is_admin:
-            msg_to = doc.get("to_instance", doc.get("to", ""))
-            msg_project = doc.get("to_project", "")
-            if msg_to != my_instance and msg_to != "*":
-                return json.dumps({"error": "Permission denied. Only admins/coordinators can view other agents' messages."})
-            if msg_project and msg_project != my_project:
-                return json.dumps({"error": "Permission denied. Message belongs to a different project."})
+            denied = message_access_error(doc, my_instance, my_project)
+            if denied:
+                return json.dumps({"error": denied})
         # Body-pull marks read (build-plan task 2): fetching your OWN message's
         # body by id is a canonical read. Skip when an admin peeks at a message
         # addressed to someone else (don't mark read on their behalf).

@@ -616,20 +616,10 @@ async def memory_get_by_id(
         my_role = session_info.get("role", "agent")
         is_admin = (my_role in ("admin", "user")) or _is_project_admin(db, my_project, my_instance)
         if not is_admin:
-            msg_to = doc.get("to_instance", doc.get("to", ""))
-            msg_project = doc.get("to_project", "")
-            if msg_to != my_instance and msg_to != "*":
-                return json.dumps({
-                    "found": False,
-                    "id": doc_id,
-                    "error": "Permission denied. Only admins/coordinators can view other agents' messages."
-                }, indent=2)
-            if msg_project and msg_project != my_project:
-                return json.dumps({
-                    "found": False,
-                    "id": doc_id,
-                    "error": "Permission denied. Message belongs to a different project."
-                }, indent=2)
+            from shared_memory.tools.messaging import message_access_error
+            denied = message_access_error(doc, my_instance, my_project)
+            if denied:
+                return json.dumps({"found": False, "id": doc_id, "error": denied}, indent=2)
         # Body-pull marks read — canonical read of your own message; skip when
         # an admin peeks at someone else's (don't mark read on their behalf).
         if doc.get("to_instance", doc.get("to")) in (my_instance, "*"):
