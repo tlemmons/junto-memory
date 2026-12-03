@@ -114,13 +114,15 @@ def test_headers_only_floor_filtering_and_shape(stub):
     assert "took_ms" in payload and "embed_ms" in payload
 
 
-def test_claim_facet_preferred_for_one_line(stub, monkeypatch):
+def test_one_line_ignores_the_claim_facet(stub, monkeypatch):
+    """design:facets-ablation-v0 (Tom 2026-12-03): the header is the content
+    head; a stored claim no longer replaces it."""
     import shared_memory.facets as facets
     monkeypatch.setattr(
         facets, "get_facets_for_ids",
         lambda db, ids: {"learning_aaaaaaaaaaaaaaaa": {"claim": "The claim."}})
     _, payload = _run(m._recall_payload({"project": "junto", "query": "x"}, None))
-    assert payload["snippets"][0]["one_line"] == "The claim."
+    assert payload["snippets"][0]["one_line"] != "The claim."
 
 
 def test_explicit_threshold_overrides_config(stub):
