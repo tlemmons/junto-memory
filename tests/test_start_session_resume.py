@@ -209,6 +209,9 @@ def test_inbox_lane_counts_semantics(_real_db):
     assert lane["pending_action_open"] == 1
     assert lane["pending_action_responded"] == 1
     assert lane["pending_fyi_waiting"] == 2
+    # Mongo returns naive datetimes; the age must still compute (was always null).
+    assert lane["pending_fyi_oldest_age_hours"] is not None
+    assert 0 <= lane["pending_fyi_oldest_age_hours"] < 1
 
     # workers see direct messages only (no broadcast)
     msg(to_instance="worker_1", category="info")
