@@ -107,24 +107,7 @@ def _recipient_idle_snapshot(db, to_project: str, to_instance: str):
     if db is None or not to_project or not to_instance or to_instance == "*":
         return None
     proj = normalize_project(to_project)
-    # Mirror the recipient-side inbox match (see memory_get_messages): workers get
-    # direct-only; everyone else also matches broadcast (*). Project clause accepts
-    # the recipient's project plus legacy/empty-project broadcasts.
-    if to_instance.startswith("worker_"):
-        instance_match = {"to_instance": to_instance}
-    else:
-        instance_match = {"$or": [{"to_instance": to_instance}, {"to_instance": "*"}]}
-    project_match = {
-        "$or": [
-            {"to_project": proj},
-            {"to_project": {"$exists": False}},
-            {"to_project": ""},
-        ]
-    }
-    watermark = _get_messages_seen_through(db, proj, to_instance)
-    lane = _compute_lane_counts(
-        db, [instance_match, project_match], watermark=watermark, reader=to_instance
-    )
+    lane = inbox_lane_counts(db, proj, to_instance)
 
     last_seen = None
     try:
@@ -374,6 +357,32 @@ def _sort_messages_by_lane(messages: List[Dict[str, Any]]) -> None:
     messages.sort(key=lambda x: _PRIORITY_SORT.get(x.get("priority"), 99))      # tertiary
     messages.sort(key=lambda x: x.get("created") or "", reverse=True)           # secondary: recency
     messages.sort(key=lambda x: _LANE_TIER_RANK.get((x.get("lane"), x.get("tier")), 2))  # primary
+
+
+def inbox_lane_counts(db, project: str, instance: str) -> Dict[str, Any]:
+    """Lane counts for one agent's inbox, as its own next get_messages sees them.
+
+    Mirrors the recipient-side inbox match (see memory_get_messages): workers get
+    direct-only; everyone else also matches broadcast (*). The project clause
+    accepts the agent's project plus legacy/empty-project broadcasts. `project`
+    must already be normalized. Used by the idle snapshot and by
+    start_session(resume=true) (interface:start-session-resume-v0).
+    """
+    if instance.startswith("worker_"):
+        instance_match = {"to_instance": instance}
+    else:
+        instance_match = {"$or": [{"to_instance": instance}, {"to_instance": "*"}]}
+    project_match = {
+        "$or": [
+            {"to_project": project},
+            {"to_project": {"$exists": False}},
+            {"to_project": ""},
+        ]
+    }
+    watermark = _get_messages_seen_through(db, project, instance)
+    return _compute_lane_counts(
+        db, [instance_match, project_match], watermark=watermark, reader=instance
+    )
 
 
 def _compute_lane_counts(db, base_and: List[Dict[str, Any]], watermark=None,

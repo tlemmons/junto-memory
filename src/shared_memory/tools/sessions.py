@@ -200,6 +200,7 @@ async def memory_start_session(
     roles: List[str] = None,
     tech: List[str] = None,
     runtime: Dict = None,
+    resume: bool = False,
     ctx: Context = None
 ) -> str:
     """
@@ -273,6 +274,14 @@ async def memory_start_session(
         runtime: What you run on, e.g. {"harness": "claude-code", "model":
             "claude-opus-5-5", "context_window": 1000000, "backend": "plan"}.
             Stored on the session; stamps your learnings' authoring_model.
+        resume: True = the MINIMAL reply for a fresh session that already
+            holds its identity layer (guidelines, skills, tools) in context:
+            session_id, guidelines (pass guidelines_held for the short stub),
+            directives, roles/tech, one-shot warnings, and `unread` counts
+            (same lane semantics as get_messages, plus a signals count). The
+            learnings/patterns/active-work/locks/modifications blocks are
+            omitted and not computed; side effects are unchanged. The reply
+            carries `resume: true`. (interface:start-session-resume-v0)
     """
     # Cleanup stale sessions on each new session start
     cleanup_stale_sessions()
@@ -750,40 +759,42 @@ async def memory_start_session(
 
     # Recent learnings (DYNAMIC — task-driven query)
     _learnings_titles = None
-    try:
-        proj_collection = await get_project_collection(chroma, project)
-        recent_learnings = await proj_collection.query(
-            query_texts=[task_description or "recent learnings"],
-            n_results=3,
-            where={"type": {"$in": ["learning", "gotcha", "handoff"]}}
-        )
-        if recent_learnings["documents"] and recent_learnings["documents"][0]:
-            _titles = [meta.get("title") for meta in recent_learnings["metadatas"][0]]
-            if _titles:
-                _learnings_titles = _titles
-    except Exception:
-        pass
+    if not resume:
+        try:
+            proj_collection = await get_project_collection(chroma, project)
+            recent_learnings = await proj_collection.query(
+                query_texts=[task_description or "recent learnings"],
+                n_results=3,
+                where={"type": {"$in": ["learning", "gotcha", "handoff"]}}
+            )
+            if recent_learnings["documents"] and recent_learnings["documents"][0]:
+                _titles = [meta.get("title") for meta in recent_learnings["metadatas"][0]]
+                if _titles:
+                    _learnings_titles = _titles
+        except Exception:
+            pass
 
     # Shared patterns (DYNAMIC — task-driven query)
     _patterns_titles = None
-    try:
-        shared = await get_shared_collection(chroma, "patterns")
-        patterns_result = await shared.query(
-            query_texts=[task_description or project],
-            n_results=2
-        )
-        if patterns_result["documents"] and patterns_result["documents"][0]:
-            _titles = [meta.get("title") for meta in patterns_result["metadatas"][0]]
-            if _titles:
-                _patterns_titles = _titles
-    except Exception:
-        pass
+    if not resume:
+        try:
+            shared = await get_shared_collection(chroma, "patterns")
+            patterns_result = await shared.query(
+                query_texts=[task_description or project],
+                n_results=2
+            )
+            if patterns_result["documents"] and patterns_result["documents"][0]:
+                _titles = [meta.get("title") for meta in patterns_result["metadatas"][0]]
+                if _titles:
+                    _patterns_titles = _titles
+        except Exception:
+            pass
 
     # Role/tech-scoped learnings (DYNAMIC — design:agent-roles-v0 §6): only
     # the scope keys this agent declared, never anyone else's.
     _scoped_titles = None
     _skeys = roles_mod.scope_keys(_roles, _tech)
-    if _skeys:
+    if _skeys and not resume:
         try:
             _scol = await get_shared_collection(chroma, roles_mod.SCOPED_BUCKET)
             _sres = await _scol.query(
@@ -803,16 +814,17 @@ async def memory_start_session(
     # short go->do->park session sees its relevant procedures right when session-
     # start IS the moment of doing. Best-effort: never blocks session start.
     _skills_block = None
-    try:
-        from shared_memory.tools.skills import get_scope_matched_skills
-        _matched = get_scope_matched_skills(
-            project, claude_instance, role_description, working_directory,
-            roles=_roles, tech=_tech,
-        )
-        if _matched:
-            _skills_block = _matched
-    except Exception:
-        pass
+    if not resume:
+        try:
+            from shared_memory.tools.skills import get_scope_matched_skills
+            _matched = get_scope_matched_skills(
+                project, claude_instance, role_description, working_directory,
+                roles=_roles, tech=_tech,
+            )
+            if _matched:
+                _skills_block = _matched
+        except Exception:
+            pass
 
     # Fleet directives (DYNAMIC — cross-server "what you need to do" banners).
     # Active, target-matched, un-acked directives for this agent. Best-effort.
@@ -833,7 +845,7 @@ async def memory_start_session(
     # One line per identity: an agent's own session and its inbox plugin's
     # session are the same agent. Prefer the task that isn't plugin boilerplate.
     _by_identity = {}
-    for sid, info in active_sessions.items():
+    for sid, info in ([] if resume else active_sessions.items()):
         if sid == session_id or info.get("is_principal"):
             continue
         key = (info["claude_instance"], info["project"])
@@ -849,16 +861,34 @@ async def memory_start_session(
 
     # Component peers (design:unified-messaging-v0 Stage 1 — ADDRESSING):
     # who else is recently active in any of MY subscribed components?
-    _component_peers = _active_component_peers(
+    _component_peers = [] if resume else _active_component_peers(
         get_mongo(), normalized_project, claude_instance, subscribed_components
     )
 
     # File locks, mods, signals, blocking, interface updates (DYNAMIC)
-    _relevant_locks = get_relevant_locks_for_session(session_id, project)
-    _recent_mods = await get_recent_modifications(chroma, project, session_id)
     _signals = get_pending_signals(claude_instance)
-    _blocking = get_blocking_others(claude_instance)
-    _interface_updates = await get_interface_updates(chroma, project)
+    if resume:
+        _relevant_locks = _recent_mods = _blocking = _interface_updates = None
+    else:
+        _relevant_locks = get_relevant_locks_for_session(session_id, project)
+        _recent_mods = await get_recent_modifications(chroma, project, session_id)
+        _blocking = get_blocking_others(claude_instance)
+        _interface_updates = await get_interface_updates(chroma, project)
+
+    # Minimal-resume unread counts (interface:start-session-resume-v0): the
+    # same lane semantics as get_messages' lane_counts, plus a signals count.
+    # A failure yields null; it never fails the start.
+    _unread = None
+    if resume:
+        try:
+            from shared_memory.tools.messaging import inbox_lane_counts
+            _udb = get_mongo()
+            if _udb is not None:
+                _unread = inbox_lane_counts(_udb, normalized_project, claude_instance)
+                _unread["signals"] = len(_signals or [])
+        except Exception as _u_err:  # noqa: BLE001
+            print(f"[MCP] resume unread counts failed (non-fatal): {_u_err}")
+            _unread = None
 
     # Server-managed guidelines (STABLE per-project — biggest stable block)
     _guidelines_block = None
@@ -918,6 +948,7 @@ async def memory_start_session(
                         "guidelines_version": _gv,
                         "guidelines_hash": _gh,
                         "guidelines_unchanged": _g_unchanged,
+                        "resume": bool(resume),
                     })
             except Exception:
                 pass
@@ -945,10 +976,11 @@ async def memory_start_session(
     # 1. STABLE always-present: guidelines (big), tip (constant)
     if _guidelines_block is not None:
         output["guidelines"] = _guidelines_block
-    output["tip"] = _tip
-    # notable_tools: curated, byte-stable (see NOTABLE_TOOLS). Stays in the
-    # stable block so it doesn't disturb prefix caching.
-    output["notable_tools"] = NOTABLE_TOOLS
+    if not resume:
+        output["tip"] = _tip
+        # notable_tools: curated, byte-stable (see NOTABLE_TOOLS). Stays in the
+        # stable block so it doesn't disturb prefix caching.
+        output["notable_tools"] = NOTABLE_TOOLS
 
     # 2. STABLE conditional but stable when present: auth, project
     if _auth_block is not None:
@@ -988,6 +1020,8 @@ async def memory_start_session(
 
     # 4. DYNAMIC: session_id (unique per call) and all per-call query results.
     output["session_id"] = session_id
+    if resume:
+        output["resume"] = True
     # Directives lead the dynamic block — they're must-action notices that
     # persist until the agent acks them with memory_ack_directive.
     if _directives_block:
@@ -997,6 +1031,9 @@ async def memory_start_session(
         output["tech"] = _tech
     if _role_warnings:
         output["role_warnings"] = _role_warnings
+    if resume:
+        # Minimal resume stops here: counts only, no snapshot blocks.
+        output["unread"] = _unread
     if _learnings_titles:
         output["learnings"] = _learnings_titles
     if _scoped_titles:
@@ -1011,7 +1048,7 @@ async def memory_start_session(
     # hours later. Label them so the consuming agent knows to re-pull.
     _has_volatile = bool(_other_active or _component_peers or _relevant_locks
                          or _signals or _blocking)
-    if _has_volatile:
+    if _has_volatile and not resume:
         output["volatile_snapshot_note"] = (
             f"SNAPSHOT AS OF {utc_now_iso()} — other_claudes, component_peers, "
             "relevant_locks, signals, and blocking_others are LIVE STATE, not "
@@ -1026,7 +1063,7 @@ async def memory_start_session(
         output["relevant_locks"] = _relevant_locks
     if _recent_mods:
         output["recent_modifications"] = _recent_mods
-    if _signals:
+    if _signals and not resume:
         output["signals"] = _signals
     if _blocking:
         output["blocking_others"] = _blocking
@@ -1038,7 +1075,7 @@ async def memory_start_session(
         from shared_memory.audit import log_audit
         log_audit("session.start", claude_instance, project,
                   {"task": task_description, "worker": _is_worker, "role": _auth_role,
-                   "principal": principal},
+                   "principal": principal, "resume": bool(resume)},
                   session_id)
     except Exception:
         pass
