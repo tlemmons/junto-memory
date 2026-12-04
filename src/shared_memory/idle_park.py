@@ -313,14 +313,33 @@ def _threshold_from_config(db, project: str, agent: str) -> int:
     return int(minutes)
 
 
-def _reported_context_tokens(db, agent: str) -> Optional[int]:
-    """Last context size from the gauge (agent_status is keyed by instance only)."""
+# The box reporter refreshes the gauge every ~60s. A reading older than this
+# belongs to a session that is gone (e.g. an agent moved to Apron, which has no
+# reporter): sageMachine was nudged with a 20h-old "~243K" while at ~65K
+# (coordinator@apron msg_d4da3f8c683b). Stale counts as unknown.
+CONTEXT_GAUGE_MAX_AGE = timedelta(minutes=30)
+
+
+def _reported_context_tokens(db, agent: str, now: Optional[datetime] = None) -> Optional[int]:
+    """Last context size from the gauge (agent_status is keyed by instance only).
+
+    None when there is no reading, or when it is older than CONTEXT_GAUGE_MAX_AGE
+    (or carries no context_reported_at), so callers treat it as unknown.
+    """
+    from shared_memory.helpers import parse_timestamp, utc_now
+
     try:
-        doc = db.agent_status.find_one({"instance": agent}, {"context_tokens": 1})
+        doc = db.agent_status.find_one(
+            {"instance": agent}, {"context_tokens": 1, "context_reported_at": 1})
     except Exception:
         return None
     tokens = (doc or {}).get("context_tokens")
-    return tokens if isinstance(tokens, int) and tokens > 0 else None
+    if not (isinstance(tokens, int) and tokens > 0):
+        return None
+    reported = parse_timestamp((doc or {}).get("context_reported_at"))
+    if reported is None or (now or utc_now()) - reported > CONTEXT_GAUGE_MAX_AGE:
+        return None
+    return tokens
 
 
 def _csv(value) -> set:
