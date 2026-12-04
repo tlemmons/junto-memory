@@ -14,7 +14,7 @@ from mcp.types import JSONRPCMessage, JSONRPCNotification
 from pydantic import AnyUrl
 from pymongo import ReturnDocument
 
-from shared_memory import push_control
+from shared_memory import push_control, task_events
 from shared_memory.app import mcp
 from shared_memory.audit import log_audit
 from shared_memory.auth import project_allowed, scoped_projects
@@ -604,6 +604,10 @@ def _mark_messages_read(db, message_ids, instance: str) -> None:
         )
     except Exception as e:  # pragma: no cover — defensive
         log.debug("read-state: mark-read failed for %s: %s", instance, e)
+        return
+    # Task boundary: the owner's first read of a task/blocker = `started`
+    # (interface:junto-task-boundary-v0; once per (message, owner)).
+    task_events.messages_read(db, message_ids, instance)
 
 
 def _advance_parent_obligation_on_reply(db, parent_id: str, replier: str, now) -> "str | None":
@@ -634,7 +638,8 @@ def _advance_parent_obligation_on_reply(db, parent_id: str, replier: str, now) -
     try:
         parent = db.messages.find_one(
             {"_id": parent_id},
-            {"category": 1, "to_instance": 1, "owner": 1, "obligation": 1},
+            {"category": 1, "to_instance": 1, "owner": 1, "obligation": 1,
+             "to_project": 1, "subject": 1},
         )
         if not parent:
             return None
@@ -655,6 +660,7 @@ def _advance_parent_obligation_on_reply(db, parent_id: str, replier: str, now) -
         # resolve branch ages the message out.
         if update.get("obligation") == "resolved":
             _set_action_message_expiry(db, parent_id)
+            task_events.message_answered(db, parent, owner)
         return update["obligation"]
     except Exception:
         return None
@@ -1594,6 +1600,9 @@ async def memory_update_message_status(
         result = db.messages.update_one({"_id": message_id}, {"$set": obl_update})
         if result.matched_count == 0:
             return json.dumps({"error": f"Message not found: {message_id}"})
+        if status == "resolved":
+            task_events.message_completed(
+                db, message_id, active_sessions.get(session_id, {}).get("claude_instance"))
         # Stage-5 TTL: "resolved" is terminal → start the 7d expiry.
         if status == "resolved":
             _set_action_message_expiry(db, message_id)
@@ -1632,6 +1641,9 @@ async def memory_update_message_status(
         caller_instance = active_sessions.get(session_id, {}).get("claude_instance")
         if caller_instance:
             _mark_messages_read(db, [message_id], caller_instance)
+    elif status == "completed":
+        task_events.message_completed(
+            db, message_id, active_sessions.get(session_id, {}).get("claude_instance"))
 
     # Stage-5 TTL: ack/completion is terminal for an action message → start its
     # 7d expiry. "delivered" is NOT terminal (delivered ≠ acted-on).
@@ -1731,6 +1743,7 @@ async def memory_claim_message(
         return_document=ReturnDocument.AFTER,
     )
     if won is not None:
+        task_events.message_started(db, won, me)  # claim = `started` (task-boundary)
         try:
             log_audit("message.claimed", me, my_project,
                       {"message_id": message_id, "component": doc.get("component"),

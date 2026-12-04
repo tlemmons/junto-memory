@@ -201,6 +201,7 @@ async def memory_start_session(
     tech: List[str] = None,
     runtime: Dict = None,
     resume: bool = False,
+    task_signals: bool = False,
     ctx: Context = None
 ) -> str:
     """
@@ -282,6 +283,12 @@ async def memory_start_session(
             learnings/patterns/active-work/locks/modifications blocks are
             omitted and not computed; side effects are unchanged. The reply
             carries `resume: true`. (interface:start-session-resume-v0)
+        task_signals: True = THIS session's inbox subscriptions also receive
+            `notifications/junto/task` pushes (started/completed/abandoned/
+            answered) for this agent. Hosts like Apron set it; agents don't
+            need to. Re-pass it after every reconnect: the push is bound to
+            the transport that called start_session. Missed events:
+            memory_task_events. (interface:junto-task-boundary-v0)
     """
     # Cleanup stale sessions on each new session start
     cleanup_stale_sessions()
@@ -712,6 +719,7 @@ async def memory_start_session(
         # have an entry, but every session-keyed enumerator (get_active_work,
         # the other_claudes briefing block) filters on this flag.
         "is_principal": principal,
+        "task_signals": bool(task_signals),
         "roles": _roles,
         "tech": _tech,
         "runtime": _runtime,
