@@ -27,8 +27,10 @@ Env knobs:
                        prompt and skips routine turns (header-only channel
                        notices, system notices). Graded replay 2026-12-04
                        (research:apron-recall-replay Step 3, leak-free re-check
-                       by memory@junto): turns with >=1 helpful header were
-                       window@0.6 8% vs cue@0.4 30%, at a similar header count.
+                       by memory@junto): turns with >=1 RELATED header (grade>=1;
+                       the local grader's grade 2 was ~3x inflated per a blind
+                       Claude spot-check) were window@0.6 19% vs cue@0.4 43%,
+                       related-header share 19% vs 42%, similar header count.
   JUNTO_RECALL_THRESHOLD  optional float floor sent as `threshold`
                        (default: the server's per-project recall_floor). The
                        cue query wants ~0.4; window scores saturate near 0.55.
