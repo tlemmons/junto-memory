@@ -119,7 +119,7 @@ async def _start(**kw):
 OMITTED = ("tip", "notable_tools", "learnings", "role_learnings", "skills",
            "patterns", "volatile_snapshot_note", "other_claudes",
            "component_peers", "relevant_locks", "recent_modifications",
-           "signals", "blocking_others", "interface_updates")
+           "interface_updates")
 
 
 async def test_default_reply_unchanged(_wired):
@@ -135,7 +135,10 @@ async def test_resume_minimal_reply(_wired):
     assert resp["resume"] is True
     assert resp["session_id"] in active_sessions
     assert resp["unread"] == {"pending_action_open": 2, "pending_fyi_waiting": 5,
-                              "signals": 2}
+                              "signals": 2, "blocking_others": 1}
+    # 1.1.0: rare + actionable lists stay when non-empty
+    assert resp["signals"] == [{"s": 1}, {"s": 2}]
+    assert resp["blocking_others"] == [{"b": 1}]
     for key in OMITTED:
         assert key not in resp, key
     assert coll.queries == 0  # no Chroma learnings/patterns/scoped queries

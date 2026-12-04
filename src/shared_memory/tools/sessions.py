@@ -867,12 +867,13 @@ async def memory_start_session(
 
     # File locks, mods, signals, blocking, interface updates (DYNAMIC)
     _signals = get_pending_signals(claude_instance)
+    # In-memory and cheap, so resume keeps it (resume-v0 1.1.0, Apron AMEND).
+    _blocking = get_blocking_others(claude_instance)
     if resume:
-        _relevant_locks = _recent_mods = _blocking = _interface_updates = None
+        _relevant_locks = _recent_mods = _interface_updates = None
     else:
         _relevant_locks = get_relevant_locks_for_session(session_id, project)
         _recent_mods = await get_recent_modifications(chroma, project, session_id)
-        _blocking = get_blocking_others(claude_instance)
         _interface_updates = await get_interface_updates(chroma, project)
 
     # Minimal-resume unread counts (interface:start-session-resume-v0): the
@@ -886,6 +887,7 @@ async def memory_start_session(
             if _udb is not None:
                 _unread = inbox_lane_counts(_udb, normalized_project, claude_instance)
                 _unread["signals"] = len(_signals or [])
+                _unread["blocking_others"] = len(_blocking or [])
         except Exception as _u_err:  # noqa: BLE001
             print(f"[MCP] resume unread counts failed (non-fatal): {_u_err}")
             _unread = None
@@ -1063,7 +1065,9 @@ async def memory_start_session(
         output["relevant_locks"] = _relevant_locks
     if _recent_mods:
         output["recent_modifications"] = _recent_mods
-    if _signals and not resume:
+    # Signals and blocking_others stay in a resume reply when non-empty: they
+    # are rare and actionable, and no tool pulls them filtered (resume-v0 1.1.0).
+    if _signals:
         output["signals"] = _signals
     if _blocking:
         output["blocking_others"] = _blocking
