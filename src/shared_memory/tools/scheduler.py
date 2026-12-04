@@ -49,12 +49,6 @@ SCANNER_TICK_SECONDS = 30
 # Matches "+30s", "+5m", "+2h", "+1d". Anchored so partial strings don't slip through.
 _RELATIVE_RE = re.compile(r"^\+(\d+)([smhd])$")
 
-# Mirrors messaging._DESTRUCTIVE_KEYWORDS so a scheduled "rm -rf" or "git push
-# --force" forces require_human=true at materialization, just like a live send.
-_DESTRUCTIVE_KEYWORDS = re.compile(
-    r"\b(DELETE|DROP|TRUNCATE|deploy|production|git push --force|rm -rf)\b",
-    re.IGNORECASE,
-)
 
 
 def _parse_deliver_at(value: str, now: datetime) -> Optional[datetime]:
@@ -309,7 +303,16 @@ async def _materialize_one(db, sched_doc: dict) -> Optional[str]:
     and gets retried on the next tick).
     """
     # Local import: avoid module-load cycles via tools/__init__.py.
-    from shared_memory.tools.messaging import _build_announce_packet, _notify_inbox_for_send
+    # The SAME pattern as a live send (messaging._DESTRUCTIVE_KEYWORDS), so a
+    # scheduled "rm -rf" / "git push --force" / "DROP TABLE" forces
+    # require_human. A private copy here kept the old loose regex (bare
+    # deploy/production, any case) after messaging's was tightened
+    # (backlog_6bcf2d646772), flagging every reminder that mentioned a deploy.
+    from shared_memory.tools.messaging import (
+        _DESTRUCTIVE_KEYWORDS,
+        _build_announce_packet,
+        _notify_inbox_for_send,
+    )
 
     agent = sched_doc["agent_instance"]
     project = sched_doc["agent_project"]
