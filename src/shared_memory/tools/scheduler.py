@@ -26,7 +26,12 @@ from typing import Optional
 
 from shared_memory.app import mcp
 from shared_memory.clients import get_mongo
-from shared_memory.config import MESSAGE_CATEGORIES, MESSAGE_PRIORITIES
+from shared_memory.config import (
+    ACTION_CATEGORIES,
+    MESSAGE_CATEGORIES,
+    MESSAGE_INFO_TTL_HOURS,
+    MESSAGE_PRIORITIES,
+)
 from shared_memory.helpers import (
     normalize_project,
     parse_timestamp,
@@ -313,6 +318,7 @@ async def _materialize_one(db, sched_doc: dict) -> Optional[str]:
 
     now = utc_now()
     message_id = f"msg_{uuid.uuid4().hex[:12]}"
+    category = sched_doc.get("category", "info")
     msg_doc = {
         "_id": message_id,
         "to_instance": agent,
@@ -322,7 +328,7 @@ async def _materialize_one(db, sched_doc: dict) -> Optional[str]:
         "from_session": sched_doc.get("created_by_session"),
         "message": body,
         "priority": sched_doc.get("priority", "normal"),
-        "category": sched_doc.get("category", "info"),
+        "category": category,
         "reply_to": None,
         "in_response_to": None,
         # Self-message at chain depth 0 — sender == recipient, no auto-reply loop.
@@ -344,6 +350,13 @@ async def _materialize_one(db, sched_doc: dict) -> Optional[str]:
         "delivered_at": None,
         "received_at": None,
         "completed_at": None,
+        # Same differential TTL as memory_send_message: info ages out in 48h, an
+        # unacked action never ages (it gets created+7d only when it reaches a
+        # terminal state). Without this the doc had NO expire_at, so it never
+        # expired until the next boot's backfill gave it created+7d — wrong for
+        # info (piled-up keepalive FYIs) and for actions (an unacked task vanished).
+        "expire_at": (now + timedelta(hours=MESSAGE_INFO_TTL_HOURS)
+                      if category not in ACTION_CATEGORIES else None),
     }
     try:
         db.messages.insert_one(msg_doc)
