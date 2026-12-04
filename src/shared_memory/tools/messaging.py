@@ -447,7 +447,9 @@ def _compute_lane_counts(db, base_and: List[Dict[str, Any]], watermark=None,
             db.messages.find({"$and": base_and + [fyi_clause]})
                        .sort([("created_at", 1)]).limit(1)
         ), None)
-        oc = (oldest or {}).get("created_at")
+        # Mongo hands back NAIVE datetimes; utc_now() is aware. Normalize or
+        # the subtraction raises TypeError and the field is always null.
+        oc = parse_timestamp((oldest or {}).get("created_at"))
         if oc is not None:
             try:
                 fyi_oldest_age_hours = round(
