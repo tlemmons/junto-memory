@@ -7,6 +7,7 @@ from typing import List
 
 from mcp.server.fastmcp import Context
 
+from shared_memory import task_events
 from shared_memory.app import mcp
 from shared_memory.auth import collection_allowed, project_allowed, tenant_isolation_error
 from shared_memory.clients import get_chroma, get_mongo
@@ -436,6 +437,7 @@ async def memory_update_backlog_item(
             if result["ids"]:
                 meta = result["metadatas"][0]
                 doc = result["documents"][0]
+                _old_status = meta.get("backlog_status")
 
                 # Update fields
                 if status:
@@ -546,6 +548,8 @@ async def memory_update_backlog_item(
                     },
                 )
 
+                task_events.backlog_transition(
+                    get_mongo(), meta, item_id, _old_status, session_info["claude_instance"])
                 found = True
                 _resp = {
                     "status": "moved" if moved else "updated",
@@ -625,6 +629,7 @@ async def memory_complete_backlog_item(
                 doc = result["documents"][0]
 
                 new_status = "wont_do" if wont_do else "done"
+                _old_status = meta.get("backlog_status")
                 meta["backlog_status"] = new_status
                 meta["completed_at"] = now
                 meta["completed_by"] = session_info["claude_instance"]
@@ -664,6 +669,8 @@ async def memory_complete_backlog_item(
                         "embedding": embedding,
                     },
                 )
+                task_events.backlog_transition(
+                    get_mongo(), meta, item_id, _old_status, session_info["claude_instance"])
 
                 return json.dumps({
                     "status": new_status,
@@ -840,6 +847,7 @@ async def memory_batch_backlog(
                         if result["ids"]:
                             meta = result["metadatas"][0]
                             doc = result["documents"][0]
+                            _old_status = meta.get("backlog_status")
 
                             for field in ("status", "priority", "assigned_to", "title",
                                           "description", "target_version"):
@@ -858,6 +866,9 @@ async def memory_batch_backlog(
                             meta["edit_count"] = meta.get("edit_count", 0) + 1
 
                             await col.update(ids=[update_id], documents=[doc], metadatas=[meta])
+                            task_events.backlog_transition(
+                                get_mongo(), meta, update_id, _old_status,
+                                session_info["claude_instance"])
 
                             # Phase 1 #2 canary: one op-log entry per item.
                             embedding = await fetch_embedding_for_op_log(col, update_id)
@@ -922,6 +933,7 @@ async def memory_batch_backlog(
                         if result["ids"]:
                             meta = result["metadatas"][0]
                             doc = result["documents"][0]
+                            _old_status = meta.get("backlog_status")
 
                             meta["backlog_status"] = new_status
                             meta["completed_at"] = now
@@ -932,6 +944,9 @@ async def memory_batch_backlog(
                                 doc += f"\n\n## Resolution\n{resolution}"
 
                             await col.update(ids=[complete_id], documents=[doc], metadatas=[meta])
+                            task_events.backlog_transition(
+                                get_mongo(), meta, complete_id, _old_status,
+                                session_info["claude_instance"])
 
                             # Phase 1 #2 canary: complete IS an update on the
                             # backlog row — same op_type as the update branch.
