@@ -57,3 +57,18 @@ async def test_action_reminder_never_expires_while_unacked(category):
     assert await scheduler_mod._materialize_one(db, _sched(category))
     doc = db.messages.docs[0]
     assert "expire_at" in doc and doc["expire_at"] is None
+
+
+@pytest.mark.parametrize("body,flag", [
+    ("reminder-expiry deploy check: ignore", False),     # was flagged by the old copy
+    ("check production dashboards", False),
+    ("then rm -rf /tmp/x", True),
+    ("git push --force origin main", True),
+    ("DROP TABLE users", True),
+])
+async def test_reminder_destructive_flag_matches_live_send(body, flag):
+    db = _Db()
+    s = _sched("info")
+    s["message"] = body
+    assert await scheduler_mod._materialize_one(db, s)
+    assert db.messages.docs[0]["require_human"] is flag
