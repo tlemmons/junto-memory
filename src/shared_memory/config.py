@@ -32,6 +32,11 @@ MONGO_PASSWORD = os.getenv("MONGO_PASSWORD", "")
 # deployment MUST override (e.g. `lan-spg-office`).
 ORIGIN_SERVER_ID = os.getenv("ORIGIN_SERVER_ID", "central")
 
+# Name of the human who owns this server (e.g. set per box). Optional. Served
+# inside the invariant guidelines after "the human who owns this Junto server"
+# so a fleet's agents know who that is, while the shipped rule text stays generic.
+SERVER_OWNER_NAME = os.getenv("JUNTO_OWNER_NAME", "").strip()
+
 # Database registry - external databases available for querying
 # Built dynamically from environment variables with prefix DB_<NAME>_*
 # Example: DB_MYDB_TYPE=mssql, DB_MYDB_HOST=server.com, DB_MYDB_PORT=1433, etc.

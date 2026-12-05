@@ -216,3 +216,25 @@ def test_list_reports_invariant_flag(monkeypatch):
 class _Sortable(list):
     def sort(self, *a, **k):
         return self
+
+
+def test_owner_name_suffixes_first_owner_phrase(monkeypatch):
+    monkeypatch.setattr(gl.config, "SERVER_OWNER_NAME", "Ada")
+    rule = f"Ask {gl.OWNER_PHRASE}. Then {gl.OWNER_PHRASE} decides."
+    assert gl._with_owner(rule) == f"Ask {gl.OWNER_PHRASE} (Ada). Then {gl.OWNER_PHRASE} decides."
+
+
+def test_owner_name_unset_leaves_rule_alone(monkeypatch):
+    monkeypatch.setattr(gl.config, "SERVER_OWNER_NAME", "")
+    rule = f"Ask {gl.OWNER_PHRASE}."
+    assert gl._with_owner(rule) == rule
+
+
+def test_shipped_invariants_carry_the_owner_phrase_verbatim():
+    # The serve-time suffix only works if the shipped (b)/(c) text keeps the phrase.
+    from shared_memory.global_guidelines import GLOBAL_GUIDELINES
+    inv = {g["name"]: g["rule"] for g in GLOBAL_GUIDELINES if g.get("invariant")}
+    assert set(inv) == {"invariant_destructive_gate", "invariant_guideline_approval",
+                        "invariant_restart_ok"}
+    assert gl.OWNER_PHRASE in inv["invariant_guideline_approval"]
+    assert gl.OWNER_PHRASE in inv["invariant_restart_ok"]

@@ -4,6 +4,7 @@ import json
 
 from mcp.server.fastmcp import Context
 
+from shared_memory import config
 from shared_memory.app import mcp
 from shared_memory.clients import get_mongo
 from shared_memory.helpers import utc_now_iso
@@ -33,9 +34,23 @@ GLOBAL_WRITE_REFUSAL = (
 # 2026-12-03). Name-level only; the semantic conflict check is separate (P2).
 INVARIANT_SHADOW_REFUSAL = (
     "'{name}' is a global INVARIANT guideline; no project or role rule may use "
-    "its name. Pick another name. Invariants change only in code with Tom's "
-    "approval (src/shared_memory/global_guidelines.py)."
+    "its name. Pick another name. Invariants change only in code, with the "
+    "approval of the human who owns this server (src/shared_memory/global_guidelines.py)."
 )
+
+OWNER_PHRASE = "the human who owns this Junto server"
+
+
+def _with_owner(rule: str) -> str:
+    """Name the server owner inside an invariant rule when JUNTO_OWNER_NAME is set.
+
+    Only the first occurrence of OWNER_PHRASE is suffixed ("... server (Name)");
+    the stored rule text stays generic, so the public code ships no names.
+    """
+    owner = config.SERVER_OWNER_NAME
+    if not owner or OWNER_PHRASE not in rule:
+        return rule
+    return rule.replace(OWNER_PHRASE, f"{OWNER_PHRASE} ({owner})", 1)
 
 
 def get_guidelines_for_session(project: str = None, roles: list = None) -> list:
@@ -59,7 +74,7 @@ def get_guidelines_for_session(project: str = None, roles: list = None) -> list:
         guidelines.append({
             "name": doc["name"],
             "scope": "invariant" if doc.get("invariant") else "global",
-            "rule": doc["rule"],
+            "rule": _with_owner(doc["rule"]) if doc.get("invariant") else doc["rule"],
             "priority": doc.get("priority", 50),
         })
 
