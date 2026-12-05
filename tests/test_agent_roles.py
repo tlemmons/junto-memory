@@ -306,6 +306,16 @@ def test_guidelines_role_layer(monkeypatch):
     assert [g["rule"] for g in g_mod.get_guidelines_for_session("nimbus")] == ["G", "P"]
 
 
+def test_guidelines_invariant_layer_sorts_first(monkeypatch):
+    rows = [{"name": "g", "scope": "global", "rule": "G", "priority": 1},
+            {"name": "p", "scope": "nimbus", "rule": "P", "priority": 2},
+            {"name": "i", "scope": "global", "rule": "I", "priority": 90, "invariant": True}]
+    monkeypatch.setattr(g_mod, "get_mongo", lambda: _GDB(rows))
+    got = g_mod.get_guidelines_for_session("nimbus")
+    assert [(g["scope"], g["rule"]) for g in got] == [
+        ("invariant", "I"), ("global", "G"), ("project:nimbus", "P")]
+
+
 async def test_guideline_set_normalizes_role_scope_and_refuses_tech(monkeypatch):
     db = _GDB([])
     monkeypatch.setattr(g_mod, "get_mongo", lambda: db)
@@ -473,3 +483,24 @@ async def test_start_session_without_roles_is_unchanged(_wired, monkeypatch):
     assert seen["roles"] == []
     dir_sets = [c["update"].get("$set", {}) for c in db.agent_directory.update_calls]
     assert not any("roles" in s for s in dir_sets)
+
+
+async def test_start_session_labels_invariants_with_and_without_roles(_wired, monkeypatch):
+    db, chroma_coll, seen = _wired
+    db.projects.find_one = lambda *a, **k: {"name": "nimbus", "admins": ["human"]}
+
+    def _guidelines(project, roles=None):
+        rows = [{"rule": "I", "scope": "invariant"}, {"rule": "G", "scope": "global"},
+                {"rule": "P", "scope": "project:nimbus"}]
+        if roles:
+            rows.append({"rule": "R", "scope": f"role:{roles[0]}"})
+        return rows
+
+    monkeypatch.setattr(g_mod, "get_guidelines_for_session", _guidelines)
+    lab = sessions_mod.INVARIANT_LABEL
+    out = json.loads(await sessions_mod.memory_start_session(
+        project="nimbus", claude_instance="plain", role_description="x"))
+    assert out["guidelines"]["rules"] == [f"{lab} I", "G", "P"]
+    out = json.loads(await sessions_mod.memory_start_session(
+        project="nimbus", claude_instance="qa-bot", role_description="x", roles=["qa"]))
+    assert out["guidelines"]["rules"][:4] == [f"{lab} I", "G", "[project:nimbus] P", "[role:qa] R"]

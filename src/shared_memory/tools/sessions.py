@@ -141,6 +141,12 @@ ROLE_PRECEDENCE_RULE = (
 )
 
 
+# Prefix on every rule from the global-invariant layer (design:agent-roles-v0
+# §4, layer 1). Self-describing, so it is served to every session without an
+# extra precedence rule; sessions with no invariant rows are unchanged.
+INVARIANT_LABEL = "[INVARIANT: no project or role rule overrides this]"
+
+
 def _clean_runtime(runtime) -> Union[Dict[str, Any], None]:
     """Self-reported runtime (design:agent-roles-v0 §7) → a small JSON-safe dict.
 
@@ -915,7 +921,8 @@ async def memory_start_session(
             # §4). Sessions without roles get byte-identical rules.
             _has_role_layer = any(g["scope"].startswith("role:") for g in guidelines)
             _rules = [
-                (f"[{g['scope']}] {g['rule']}"
+                (f"{INVARIANT_LABEL} {g['rule']}" if g["scope"] == "invariant"
+                 else f"[{g['scope']}] {g['rule']}"
                  if _has_role_layer and g["scope"] != "global" else g["rule"])
                 for g in guidelines
             ]
