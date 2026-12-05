@@ -22,6 +22,10 @@ updated_by="code-seed"), so editing a global live via memory_guidelines is not t
 source of truth — the next restart re-asserts these values. TO REMOVE one: delete it
 here AND delete its db.guidelines row once by hand (the seed never deletes non-code
 rows, so a code-only removal leaves the DB row serving as an orphan).
+
+FLEET-LOCAL GLOBALS: a policy that is true only on ONE server's fleet goes in that
+server's db.guidelines by hand, with scope="global" and fleet_local=True, never
+here. The seed leaves it alone and does not report it as an orphan.
 """
 
 GLOBAL_GUIDELINES = [
@@ -188,9 +192,14 @@ def seed_global_guidelines(db) -> dict:
             inserted += 1
 
     # Drift detection only — active global rows not in code. Do NOT delete.
+    # Rows marked fleet_local=True are deliberate per-server globals (a policy
+    # true only on this fleet, e.g. secrets_internal_network on Tom's network;
+    # it can't live in code because the work box runs the same main), so they
+    # are not drift and are not warned about.
     orphans = []
-    for doc in db.guidelines.find({"scope": "global", "active": True}, {"name": 1}):
-        if doc["name"] not in code_names:
+    for doc in db.guidelines.find({"scope": "global", "active": True},
+                                  {"name": 1, "fleet_local": 1}):
+        if doc["name"] not in code_names and not doc.get("fleet_local"):
             orphans.append(doc["name"])
     if orphans:
         log.warning(
