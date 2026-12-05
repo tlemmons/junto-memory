@@ -2436,6 +2436,11 @@ def _build_announce_packet(msg_doc, promoted: bool = False):
         "require_human": bool(msg_doc.get("require_human", False)),
         "is_system_notice": is_system_notice,
         "created_at": created_at.isoformat() if hasattr(created_at, "isoformat") else created_at,
+        # Additive (interface:apron-message-envelope-v0, ratified 2026-12-04):
+        # True only when the SENDER's session held a user-tier key (set
+        # server-side at send; not a send parameter, so agents can't forge it).
+        # An agent relaying Tom's words is NOT sent_by_human.
+        "sent_by_human": bool(msg_doc.get("sent_by_human", False)),
     }
     if mode == "inject":
         packet["body"] = msg_doc.get("message")
