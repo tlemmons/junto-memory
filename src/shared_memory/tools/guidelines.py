@@ -31,7 +31,7 @@ GLOBAL_WRITE_REFUSAL = (
 
 # A project or role rule may not reuse an invariant's name: it would read as an
 # override of a rule no layer may override (design:agent-roles-v0 §4, Tom
-# 2026-12-03). Name-level only; the semantic conflict check is separate (P2).
+# 2026-12-03). Name-level only; the semantic conflict check is guideline_conflicts.check_rule.
 INVARIANT_SHADOW_REFUSAL = (
     "'{name}' is a global INVARIANT guideline; no project or role rule may use "
     "its name. Pick another name. Invariants change only in code, with the "
@@ -175,6 +175,17 @@ async def memory_guidelines(
         delete - Remove a guideline by name (+ scope when the name exists in
                  several projects)
         get    - Get a single guideline by name (+ scope, same rule)
+        check  - Dry run: run the conflict check for `rule` at `scope`
+                 (project or role:<name>) WITHOUT writing anything
+
+    CONFLICT CHECK (design:agent-roles-v0 §4, advisory): `set` and `check` on a
+    project or role rule compare it with the invariant, global and other-layer
+    rules an agent can hold alongside it, using the local judge model. The
+    reply carries `conflict_check` {status, conflicts: [{name, scope, layer,
+    wins, meaning}], note}. `wins` follows invariant > project > role > global
+    ("existing" = your rule loses where they clash; "ambiguous" = same layer).
+    It never blocks the write; hits are uncalibrated, so read each one. It can
+    take tens of seconds (one model call per ~14K chars of compared rules).
 
     ⛔ GLOBAL SCOPE IS READ-ONLY THROUGH THIS TOOL. `set` and `delete` on a
     global-scope guideline are refused with an error — global rules are
@@ -183,7 +194,7 @@ async def memory_guidelines(
     (scope=<project>) remain fully writable.
 
     Args:
-        action: One of: list, set, delete, get
+        action: One of: list, set, delete, get, check
         name: Guideline name (e.g., "freshness_check", "function_registry").
             Unique per scope: the same name can be set once in each project.
         rule: The behavioral rule text. Be explicit — agents will follow this literally.
@@ -269,7 +280,10 @@ async def memory_guidelines(
         except Exception:
             pass
 
-        return json.dumps({"status": action_taken, "name": name, "scope": normalized_scope, "priority": priority})
+        from shared_memory.guideline_conflicts import check_rule
+        conflict_check = await check_rule(db, name, normalized_scope, rule)
+        return json.dumps({"status": action_taken, "name": name, "scope": normalized_scope,
+                           "priority": priority, "conflict_check": conflict_check})
 
     elif action == "delete":
         if not name:
@@ -311,5 +325,16 @@ async def memory_guidelines(
             "updated": doc.get("updated", ""),
         }, indent=2)
 
+    elif action == "check":
+        if normalized_scope == "global":
+            return json.dumps({"error": "check needs scope=<project> or role:<name>; "
+                                        "global rules are code-managed"})
+        if not rule:
+            return json.dumps({"error": "'rule' is required for check action"})
+        from shared_memory.guideline_conflicts import check_rule
+        result = await check_rule(db, name or "", normalized_scope, rule)
+        return json.dumps({"status": "checked", "name": name, "scope": normalized_scope,
+                           "written": False, "conflict_check": result}, indent=2)
+
     else:
-        return json.dumps({"error": f"Unknown action '{action}'. Use: list, set, delete, get"})
+        return json.dumps({"error": f"Unknown action '{action}'. Use: list, set, delete, get, check"})
