@@ -174,3 +174,16 @@ def test_fleet_local_global_is_not_an_orphan(monkeypatch):
     r = gg.seed_global_guidelines(db)
     assert r["orphans"] == 0
     assert db.guidelines.docs["secrets_internal_network"]["rule"] == "fleet rule"  # untouched
+
+
+def test_invariant_flag_round_trips_without_churn(monkeypatch):
+    code = [{"name": "inv", "priority": 1, "rule": "r", "invariant": True},
+            {"name": "g", "priority": 2, "rule": "s"}]
+    monkeypatch.setattr(gg, "GLOBAL_GUIDELINES", code)
+    # a pre-existing row with no invariant field equals a non-invariant code row
+    db = _FakeDB([_row("inv", "r", 1), _row("g", "s", 2)])
+    r = gg.seed_global_guidelines(db)
+    assert (r["updated"], r["unchanged"]) == (1, 1)
+    assert db.guidelines.docs["inv"]["invariant"] is True
+    assert "invariant" not in db.guidelines.docs["g"]
+    assert gg.seed_global_guidelines(db)["unchanged"] == 2

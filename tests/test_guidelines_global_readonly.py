@@ -188,3 +188,31 @@ def test_delete_without_scope_refuses_when_ambiguous(monkeypatch):
     res = _run(FakeDB(col), monkeypatch, action="delete", name="r")
     assert "error" in res
     assert col.deletes == 0 and len(col.docs) == 2
+
+
+def test_project_set_cannot_reuse_an_invariant_name(monkeypatch):
+    # design:agent-roles-v0 §4 layer 1: a project/role rule named like an
+    # invariant would read as an override, so it is refused.
+    col = FakeGuidelines([{"name": "inv", "scope": "global", "rule": "r", "invariant": True}])
+    res = _run(FakeDB(col), monkeypatch, action="set", name="inv", rule="x", scope="nimbus")
+    assert res.get("rejected") is True and "INVARIANT" in res["error"]
+    assert col.writes == 0
+
+
+def test_project_set_may_reuse_a_plain_global_name(monkeypatch):
+    col = FakeGuidelines([{"name": "g", "scope": "global", "rule": "r"}])
+    res = _run(FakeDB(col), monkeypatch, action="set", name="g", rule="x", scope="nimbus")
+    assert res.get("status") == "created"
+
+
+def test_list_reports_invariant_flag(monkeypatch):
+    col = FakeGuidelines([{"name": "inv", "scope": "global", "rule": "r", "invariant": True},
+                          {"name": "g", "scope": "global", "rule": "r"}])
+    col.find = lambda q: _Sortable(FakeGuidelines.find(col, q))
+    res = _run(FakeDB(col), monkeypatch, action="list")
+    assert {g["name"]: g["invariant"] for g in res["guidelines"]} == {"inv": True, "g": False}
+
+
+class _Sortable(list):
+    def sort(self, *a, **k):
+        return self

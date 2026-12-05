@@ -28,12 +28,24 @@ GLOBAL_WRITE_REFUSAL = (
 )
 
 
+# A project or role rule may not reuse an invariant's name: it would read as an
+# override of a rule no layer may override (design:agent-roles-v0 §4, Tom
+# 2026-12-03). Name-level only; the semantic conflict check is separate (P2).
+INVARIANT_SHADOW_REFUSAL = (
+    "'{name}' is a global INVARIANT guideline; no project or role rule may use "
+    "its name. Pick another name. Invariants change only in code with Tom's "
+    "approval (src/shared_memory/global_guidelines.py)."
+)
+
+
 def get_guidelines_for_session(project: str = None, roles: list = None) -> list:
     """Fetch all applicable guidelines for a session.
 
     Returns global + role (scope "role:<name>", design:agent-roles-v0) +
     project guidelines, sorted by priority. Each row's `scope` names its layer;
-    precedence on a conflict is project > role > global.
+    precedence on a conflict is invariant > project > role > global.
+    A global row with invariant=True comes back as scope "invariant" and sorts
+    ahead of every other row (design:agent-roles-v0 §4, layer 1).
     Called internally by memory_start_session.
     """
     db = get_mongo()
@@ -46,7 +58,7 @@ def get_guidelines_for_session(project: str = None, roles: list = None) -> list:
     for doc in db.guidelines.find({"scope": "global", "active": True}).sort("priority", 1):
         guidelines.append({
             "name": doc["name"],
-            "scope": "global",
+            "scope": "invariant" if doc.get("invariant") else "global",
             "rule": doc["rule"],
             "priority": doc.get("priority", 50),
         })
@@ -72,8 +84,8 @@ def get_guidelines_for_session(project: str = None, roles: list = None) -> list:
                 "priority": doc.get("priority", 50),
             })
 
-    # Sort by priority (lower = more important)
-    guidelines.sort(key=lambda g: g["priority"])
+    # Invariants first, then by priority (lower = more important)
+    guidelines.sort(key=lambda g: (g["scope"] != "invariant", g["priority"]))
 
     return guidelines
 
@@ -199,6 +211,7 @@ async def memory_guidelines(
                 "rule": doc["rule"],
                 "priority": doc.get("priority", 50),
                 "active": doc.get("active", True),
+                "invariant": bool(doc.get("invariant")),
                 "updated": doc.get("updated", ""),
                 "updated_by": doc.get("updated_by", ""),
             })
@@ -209,6 +222,9 @@ async def memory_guidelines(
             return json.dumps({"error": GLOBAL_WRITE_REFUSAL, "scope": "global", "rejected": True})
         if not name or not rule:
             return json.dumps({"error": "Both 'name' and 'rule' are required for set action"})
+        if db.guidelines.find_one({"name": name, "scope": "global", "invariant": True}):
+            return json.dumps({"error": INVARIANT_SHADOW_REFUSAL.format(name=name),
+                               "scope": normalized_scope, "rejected": True})
 
         now = utc_now_iso()
         # Keyed on (name, scope): the same rule name can exist once per project
