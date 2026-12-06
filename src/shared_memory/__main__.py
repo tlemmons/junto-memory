@@ -87,6 +87,15 @@ async def _export_skills_payload(body, api_key, via_tunnel=False):
     if get_mongo() is None:
         return 503, {"error": "MongoDB unavailable"}
 
+    # Optional declared roles/tech (design:agent-roles-v0). Omitted -> the
+    # server reads the agent's registered ones (build_skill_export).
+    roles = body.get("roles")
+    tech = body.get("tech")
+    for key, val in (("roles", roles), ("tech", tech)):
+        if val is not None and not (isinstance(val, list)
+                                    and all(isinstance(v, str) for v in val)):
+            return 400, {"error": f"'{key}' must be a list of strings"}
+
     try:
         result = build_skill_export(
             project,
@@ -94,6 +103,8 @@ async def _export_skills_payload(body, api_key, via_tunnel=False):
             role_description=body.get("role_description"),
             working_directory=body.get("working_directory"),
             limit=limit,
+            roles=roles,
+            tech=tech,
         )
     except Exception as e:
         return 500, {"error": f"skill export failed: {e}"}
