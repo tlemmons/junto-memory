@@ -17,12 +17,14 @@ op_log.ensure_op_log_indexes). Chroma: one get per collection per kind.
 import re
 from typing import Callable, Dict, List, Optional, Tuple
 
+from shared_memory.config import SHARED_PREFIX
 from shared_memory.helpers import (
     get_project_collection,
     get_shared_collection,
     parse_timestamp,
     utc_now_iso,
 )
+from shared_memory.roles import SCOPED_COLLECTION
 
 # Sections whose ids are claims about what's still open. Status / Decisions /
 # history legitimately cite closed items, so they're never checked. Word
@@ -40,6 +42,9 @@ _ID = re.compile(
 MAX_IDS = 40
 CLOSED_BACKLOG = {"done", "wont_do", "duplicate"}
 PROJECT_PREFIX = "proj_"
+# Role/tech-scoped learnings live in shared_scoped, not shared_patterns
+# (design:agent-roles-v0). get_shared_collection takes the name without the prefix.
+SCOPED_KIND = SCOPED_COLLECTION[len(SHARED_PREFIX):]
 
 
 def kind_of(doc_id: str) -> str:
@@ -218,7 +223,7 @@ async def check_pointers(db, chroma, project: str, content: str, spec_updated: s
 
         ids = by_kind.get("learning", [])
         if ids:
-            metas = await _resolve_chroma(db, chroma, ids, local_proj + ["patterns"], "learning.recorded", allowed)
+            metas = await _resolve_chroma(db, chroma, ids, local_proj + ["patterns", SCOPED_KIND], "learning.recorded", allowed)
             for i in ids:
                 meta = metas.get(i)
                 st = (meta or {}).get("status") or "active"
