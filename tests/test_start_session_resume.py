@@ -219,3 +219,60 @@ def test_inbox_lane_counts_semantics(_real_db):
     # workers see direct messages only (no broadcast)
     msg(to_instance="worker_1", category="info")
     assert messaging_mod.inbox_lane_counts(db, "junto", "worker_1")["pending_fyi_waiting"] == 1
+
+
+# ---------------------------------------------------------------------------
+# 1.2.0 rebind_session_id (Apron AMEND msg_211a3caddff7, ratified with A1-A4)
+# ---------------------------------------------------------------------------
+
+class _FakeCtx:
+    def __init__(self):
+        self.session = object()
+
+
+async def test_no_rebind_param_no_rebound_key(_wired):
+    resp = await _start(claude_instance="me", role_description="r")
+    assert "rebound" not in resp
+
+
+async def test_rebind_same_identity_reuses_session(_wired):
+    from shared_memory.state import mcp_session_to_app
+    first = await _start(claude_instance="me", role_description="r", task_description="old")
+    sid = first["session_id"]
+    active_sessions[sid]["started"] = "2026-01-01T00:00:00+00:00"
+    n_before = len(active_sessions)
+    ctx = _FakeCtx()
+    resp = await _start(claude_instance="me", role_description="r", task_description="new",
+                        resume=True, rebind_session_id=sid, task_signals=True, ctx=ctx)
+    assert resp["rebound"] is True and resp["session_id"] == sid
+    assert len(active_sessions) == n_before  # no new session
+    s = active_sessions[sid]
+    assert s["started"] == "2026-01-01T00:00:00+00:00"  # A2: started kept
+    assert s["task"] == "new" and s["task_signals"] is True  # A2: this call wins
+    assert mcp_session_to_app[ctx.session] == sid  # this transport bound
+
+
+async def test_rebind_auth_not_inherited(_wired):
+    first = await _start(claude_instance="me", role_description="r")
+    fresh_role = active_sessions[first["session_id"]]["role"]
+    active_sessions[first["session_id"]]["role"] = "owner"  # pretend a stronger key
+    active_sessions[first["session_id"]]["allowed_projects"] = []
+    resp = await _start(claude_instance="me", role_description="r",
+                        rebind_session_id=first["session_id"])
+    assert resp["rebound"] is True
+    assert active_sessions[first["session_id"]]["role"] == fresh_role  # A1
+
+
+@pytest.mark.parametrize("case", ["unknown", "other_agent", "principal_target"])
+async def test_rebind_refused_starts_new_session(_wired, case):
+    if case == "unknown":
+        target = "junto_me_deadbeef"
+    elif case == "other_agent":
+        target = "other_s"  # claude_instance "peer"
+    else:
+        target = "junto_me_princ"
+        active_sessions[target] = {"project": "junto", "claude_instance": "me",
+                                   "is_principal": True}
+    resp = await _start(claude_instance="me", role_description="r", rebind_session_id=target)
+    assert resp["rebound"] is False
+    assert resp["session_id"] != target and resp["session_id"] in active_sessions
