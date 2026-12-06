@@ -235,3 +235,21 @@ def test_cross_project_lookup_denied_without_access(monkeypatch):
         {"op_type": "learning.recorded", "ref": {"collection": "proj_nimbus", "doc_id": "learning_0123456789abcdef"}})
     out = _run("## Key Context\nlearning_0123456789abcdef\n", db=db)
     assert out["changed"][0]["what"] == "not found" and "nimbus" not in seen
+
+
+def test_scoped_learning_is_found(monkeypatch):
+    # A role/tech-scoped learning lives in shared_scoped, not shared_patterns.
+    kinds = []
+
+    async def _proj(client, project):
+        return _FakeChromaCol({})
+
+    async def _shared(client, kind):
+        kinds.append(kind)
+        return _FakeChromaCol({"learning_0123456789abcdef": {"status": "active"}} if kind == "scoped" else {})
+
+    monkeypatch.setattr(sp, "get_project_collection", _proj)
+    monkeypatch.setattr(sp, "get_shared_collection", _shared)
+    out = _run("## Key Context\n- pull learning_0123456789abcdef first\n")
+    assert "scoped" in kinds
+    assert out["checked"] == 1 and out["changed"] == []
