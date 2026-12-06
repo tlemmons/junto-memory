@@ -208,6 +208,7 @@ async def memory_start_session(
     runtime: Dict = None,
     resume: bool = False,
     task_signals: bool = False,
+    rebind_session_id: str = None,
     ctx: Context = None
 ) -> str:
     """
@@ -295,6 +296,16 @@ async def memory_start_session(
             need to. Re-pass it after every reconnect: the push is bound to
             the transport that called start_session. Missed events:
             memory_task_events. (interface:junto-task-boundary-v0)
+        rebind_session_id: Reconnect without a new session (resume-v0 1.2.0).
+            Pass the session_id this agent held before its transport dropped.
+            If that session is still active (or restored after a restart) and
+            has the SAME project + claude_instance, THIS transport is bound to
+            it and its id comes back; no new session is created. Auth (role,
+            projects, principal) is worked out from THIS call, never inherited,
+            and this call's fields (task, roles/tech, runtime, task_signals...)
+            replace the session's. Otherwise (unknown, ended, idle-expired,
+            another agent, or a principal) a new session starts as usual. The
+            reply carries `rebound: true|false` whenever this is passed.
     """
     # Cleanup stale sessions on each new session start
     cleanup_stale_sessions()
@@ -701,19 +712,35 @@ async def memory_start_session(
 
     chroma = await get_chroma()
 
-    # Generate session ID
-    session_id = f"{project}_{claude_instance}_{uuid.uuid4().hex[:8]}"
+    # Rebind (interface:start-session-resume-v0 1.2.0): reuse the caller's
+    # previous session for this new transport instead of piling up a new one.
+    _rebound = None
+    _prev_session = None
+    if rebind_session_id:
+        _prev_session = active_sessions.get(rebind_session_id)
+        _rebound = bool(
+            _prev_session
+            and not principal
+            and not _prev_session.get("is_principal")
+            and _prev_session.get("project") == project
+            and _prev_session.get("claude_instance") == claude_instance
+        )
 
-    # Ephemeral identities (per-run reporters): the new session replaces the old ones.
-    from shared_memory.helpers import replace_ephemeral_sessions
-    replace_ephemeral_sessions(project, claude_instance)
+    if _rebound:
+        session_id = rebind_session_id
+    else:
+        # Generate session ID
+        session_id = f"{project}_{claude_instance}_{uuid.uuid4().hex[:8]}"
+        # Ephemeral identities (per-run reporters): the new session replaces the old ones.
+        from shared_memory.helpers import replace_ephemeral_sessions
+        replace_ephemeral_sessions(project, claude_instance)
 
     # Register session
     active_sessions[session_id] = {
         "project": project,
         "claude_instance": claude_instance,
         "task": task_description,
-        "started": utc_now_iso(),
+        "started": (_prev_session.get("started") if _rebound else None) or utc_now_iso(),
         "last_activity": utc_now_iso(),
         "blocked_by": None,
         "blocked_reason": None,
@@ -966,6 +993,7 @@ async def memory_start_session(
                         "guidelines_hash": _gh,
                         "guidelines_unchanged": _g_unchanged,
                         "resume": bool(resume),
+                        "rebound": bool(_rebound),
                     })
             except Exception:
                 pass
@@ -1039,6 +1067,8 @@ async def memory_start_session(
     output["session_id"] = session_id
     if resume:
         output["resume"] = True
+    if _rebound is not None:
+        output["rebound"] = _rebound
     # Directives lead the dynamic block — they're must-action notices that
     # persist until the agent acks them with memory_ack_directive.
     if _directives_block:
