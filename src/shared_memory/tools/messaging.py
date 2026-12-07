@@ -2670,6 +2670,11 @@ async def _on_subscribe(uri: AnyUrl) -> None:
     except LookupError:
         log.warning("inbox: subscribe outside request context for %s", uri_str)
         return
+    # Key the bucket by the CANONICAL uri. Senders (_live_subscribers_count,
+    # _notify_inbox) look up inbox_uri(), whose project is normalized; a client
+    # that subscribed with a raw "My-Project" spelling used to land in a bucket
+    # nobody reads -> live_subscribers=0 forever (juntoTom, msg_20e062aa714c).
+    uri_str = inbox_uri(project, agent)
     inbox_subscriptions.setdefault(uri_str, set()).add(session)
     caller = _resolve_caller_identity()
     log_audit(
@@ -2695,6 +2700,10 @@ async def _on_unsubscribe(uri: AnyUrl) -> None:
         session = mcp._mcp_server.request_context.session
     except LookupError:
         return
+    project, agent = _parse_inbox_uri(uri_str)
+    if project and agent:
+        # Same canonical key _on_subscribe stored under.
+        uri_str = inbox_uri(project, agent)
     bucket = inbox_subscriptions.get(uri_str)
     if bucket is None:
         return
@@ -2702,7 +2711,6 @@ async def _on_unsubscribe(uri: AnyUrl) -> None:
     remaining = len(bucket)
     if not bucket:
         inbox_subscriptions.pop(uri_str, None)
-    project, agent = _parse_inbox_uri(uri_str)
     caller = _resolve_caller_identity()
     log_audit(
         "inbox.unsubscribe",
