@@ -135,6 +135,12 @@ DOC_STATUSES = ["active", "deprecated", "superseded", "archived", "conflicted", 
 # Content size limit (50KB)
 MAX_CONTENT_SIZE = 50 * 1024
 
+# State-spec size advisory (interface:state-spec-write-guard-v0 §size). A
+# state:* write longer than this (chars) gets a `size_warning` in the
+# response. Advisory only. State specs are loaded at every resume, so they are
+# the always-loaded layer; see the 2026-12-07 note in the guard spec.
+STATE_SPEC_WARN_CHARS = int(os.getenv("JUNTO_STATE_SPEC_WARN_CHARS", "20000"))
+
 # Default expiry days by memory type (None = never expires)
 # Doubled from original values to accommodate part-time usage
 DEFAULT_EXPIRY_DAYS = {
