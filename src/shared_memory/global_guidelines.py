@@ -104,7 +104,7 @@ Your fleet's exact boundaries — including merge/deploy gates (e.g. green build
     {
         "name": 'trim_05_record_immediately',
         "priority": 14,
-        "rule": '''RECORD LEARNINGS IMMEDIATELY (not at park) on: non-obvious root cause, data-model quirk, deploy/config gotcha, workaround, contradicted assumption, undocumented behavior, race/timing issue, any >10-minute debug.''',
+        "rule": '''RECORD LEARNINGS IMMEDIATELY (not at park) on: non-obvious root cause, data-model quirk, deploy/config gotcha, workaround, contradicted assumption, undocumented behavior, race/timing issue, any >10-minute debug. Also record what WORKED: an approach or recipe that succeeded, especially after alternatives failed.''',
     },
     {
         "name": 'trim_06_session_discipline',
