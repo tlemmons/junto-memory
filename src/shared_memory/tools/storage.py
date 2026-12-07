@@ -332,11 +332,15 @@ async def memory_store(
     # equality check deliberately trips when the write only succeeded because
     # the server repaired a malformed emission (mirrors record_learning).
     result = {"status": "stored_with_recovery" if _lint_notes else "stored", "id": doc_id}
-    if _lint_notes:
-        result["write_lint"] = _lint_notes
+    # action_required belongs to the envelope-leak recovery, NOT to redaction
+    # (mirrors record_learning). It used to sit under `if _redacted`, so a
+    # redacted secret got a false "malformed emission" scold and a real leak
+    # got none.
     if _redacted:
         from shared_memory.redact import redaction_notice
         result.update(redaction_notice(_redacted))
+    if _lint_notes:
+        result["write_lint"] = _lint_notes
         result["action_required"] = (
             "Your tool-call emission is malformed — it serialized the call's own "
             "XML envelope into `content`. The server repaired this write, but it "
