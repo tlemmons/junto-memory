@@ -160,7 +160,13 @@ async def memory_query(
     if memory_types:
         where_filter["type"] = {"$in": memory_types}
 
-    where_clause = where_filter if where_filter else None
+    # Chroma accepts ONE top-level operator per where; status + type together
+    # must be wrapped in $and or every scan errors ("Expected where to have
+    # exactly one operator") and memory_types queries return nothing.
+    if len(where_filter) > 1:
+        where_clause = {"$and": [{k: v} for k, v in where_filter.items()]}
+    else:
+        where_clause = where_filter or None
 
     # ── ONE embedding for the whole request (backlog_c5dba6d13707) ──
     # This used to embed `query` once PER COLLECTION — project + shared

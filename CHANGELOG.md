@@ -17,6 +17,8 @@ version via `memory_health` (`server_version`).
   - Retiring a version is the existing `memory_archive_by_tag(tag="sys:old")`.
 
 ### Fixed
+- **Inbox subscribe keyed by the raw URI.** `_on_subscribe` authorized on the normalized project but stored the subscriber under the raw `inbox://` string; senders look up the normalized key. A client whose project had a hyphen or uppercase subscribed without error and then never got a push (`live_subscribers=0`). Both subscribe and unsubscribe now use `inbox_uri(project, agent)`. Agent names stay case-sensitive. Reported by juntoTom.
+- **`memory_query(memory_types=[...])` returned nothing.** The where clause had two top-level keys (`status` + `type`), which Chroma rejects, so every collection scan failed into `scan_errors`. The keys are now wrapped in `$and`.
 - `memory_end_session` accepts `files_modified` as a string (one path per line), not just a list. A string used to fail validation, so the park never reached the server and an auto-reset agent stayed stranded (madrox, 11-15).
 - `memory_find_function` sorted by the relevance STRING, so "9%" outranked "85%".
 - `memory_archive_by_tag` / `memory_restore_by_tag` silently skipped a collection that threw. They now return `status: partial` with `errors`, and they stamp `source_status` on the facets/claims rows, as `memory_change_status` already did.
