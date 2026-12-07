@@ -1,14 +1,19 @@
 """Spec management tools - versioned specifications with owner enforcement."""
 
 import json
-from typing import List
+from typing import List, Optional
 
 from mcp.server.fastmcp import Context
 
 from shared_memory.app import mcp
 from shared_memory.auth import collection_allowed
 from shared_memory.clients import get_chroma, get_mongo
-from shared_memory.config import MAX_CONTENT_SIZE, ORIGIN_SERVER_ID, PROJECT_PREFIX
+from shared_memory.config import (
+    MAX_CONTENT_SIZE,
+    ORIGIN_SERVER_ID,
+    PROJECT_PREFIX,
+    STATE_SPEC_WARN_CHARS,
+)
 from shared_memory.helpers import (
     get_project_collection,
     get_shared_collection,
@@ -43,6 +48,35 @@ async def _case_variant_specs(collection, name: str) -> List[str]:
         if other != name and other.casefold() == target and (not status or status == "active"):
             variants.add(other)
     return sorted(variants)
+
+
+def _state_spec_size_warning(content: str) -> Optional[dict]:
+    """Advisory for an oversized state:* spec (interface:state-spec-write-guard-v0).
+
+    State specs are re-read at every go/resume, so they behave as the
+    always-loaded memory layer: every char costs every future session, and a
+    wrong line propagates to all of them. Returns None under the threshold.
+    Never blocks the write.
+    """
+    chars = len(content)
+    if chars <= STATE_SPEC_WARN_CHARS:
+        return None
+    size_bytes = len(content.encode("utf-8"))
+    return {
+        "chars": chars,
+        "threshold_chars": STATE_SPEC_WARN_CHARS,
+        "hard_cap_bytes": MAX_CONTENT_SIZE,
+        "bytes_to_hard_cap": MAX_CONTENT_SIZE - size_bytes,
+        "note": (
+            f"This state spec is {chars} chars (advisory threshold "
+            f"{STATE_SPEC_WARN_CHARS}). It is re-read at every resume, so keep it "
+            "to current task, next steps, blockers and POINTERS. Move finished "
+            "history to a handoff or learning and cite its id. Writes over "
+            f"{MAX_CONTENT_SIZE // 1024}KB are refused. Trimming by more than half "
+            "trips the shrink guard: pass force=True for an intentional trim and "
+            "check dropped_standing in the response. (Advisory; the write was saved.)"
+        ),
+    }
 
 
 @mcp.tool()
@@ -439,6 +473,10 @@ async def memory_define_spec(
             "lessons to memory_record_learning or CLAUDE.md. (Advisory; the write "
             "was saved.)"
         )
+    if name.startswith("state:"):
+        _sw = _state_spec_size_warning(content)
+        if _sw:
+            result["size_warning"] = _sw
     if _redacted:
         result.update(redaction_notice(_redacted))
     if _spec_lint_notes:
