@@ -1332,6 +1332,7 @@ async def send_notices(db, notices: List[Dict[str, Any]]) -> int:
     """Persist + push each notice as a system message to every target."""
     from shared_memory import notify as human_notify
     from shared_memory.config import ACTION_CATEGORIES
+    from shared_memory.op_log import emit_op_log
     from shared_memory.tools.messaging import _build_announce_packet, _notify_inbox_for_send
 
     sent = 0
@@ -1377,6 +1378,15 @@ async def send_notices(db, notices: List[Dict[str, Any]]) -> int:
             except Exception as e:
                 log.error("delegation: notice insert failed for %s: %s", target, e)
                 continue
+            # op_log row, like a live send (learning_85acaaeb750849b4).
+            # Best-effort: emit_op_log never raises.
+            emit_op_log(
+                db,
+                op_type="message.sent",
+                actor={"agent": "delegation", "project": "junto", "session_id": None},
+                ref={"collection": "messages", "doc_id": doc["_id"]},
+                payload=doc,
+            )
             try:
                 await _notify_inbox_for_send(project, agent, _build_announce_packet(doc))
             except Exception as e:  # persisted; pull still works

@@ -38,6 +38,7 @@ from shared_memory.helpers import (
     require_session,
     utc_now,
 )
+from shared_memory.op_log import emit_op_log
 from shared_memory.state import active_sessions
 
 log = logging.getLogger(__name__)
@@ -366,6 +367,18 @@ async def _materialize_one(db, sched_doc: dict) -> Optional[str]:
     except Exception as e:
         log.error("scheduler: message insert failed for sched_id=%s: %s", sched_doc["_id"], e)
         return None
+
+    # op_log row, like a live send (learning_85acaaeb750849b4: this path used to
+    # skip it, so a cited reminder id looked like a bad id once its doc aged
+    # out). Best-effort: emit_op_log never raises.
+    emit_op_log(
+        db,
+        op_type="message.sent",
+        actor={"agent": agent, "project": project,
+               "session_id": sched_doc.get("created_by_session")},
+        ref={"collection": "messages", "doc_id": message_id},
+        payload=msg_doc,
+    )
 
     try:
         # Server-authoritative delivery §E: content-push the announce (None for
