@@ -272,8 +272,11 @@ def apply_setting(db, actor: str, body: Dict[str, Any]) -> Dict[str, Any]:
 
 def agents_payload(db) -> Dict[str, Any]:
     from shared_memory import push_control
+    from shared_memory.helpers import normalize_project
 
-    status = {d.get("instance"): d for d in db.agent_status.find({})}
+    # (project, instance) keyed since context-self-report-v0 v0.3.0; a None
+    # project is an unresolved reporter row, used when the project has none.
+    status = {(d.get("project"), d.get("instance")): d for d in db.agent_status.find({})}
     profiles = {(d.get("project"), d.get("name")): (d.get("profile") or {})
                 for d in db.registered_agents.find({}, {"project": 1, "name": 1, "profile": 1})}
     rows = []
@@ -283,7 +286,9 @@ def agents_payload(db) -> Dict[str, Any]:
         if not inst or (inst, proj) in seen:
             continue
         seen.add((inst, proj))
-        st = status.get(inst, {})
+        st = status.get((normalize_project(proj) if proj else None, inst))
+        if not st or st.get("context_tokens") is None:
+            st = status.get((None, inst)) or st or {}
         cfg = push_control.get_effective_config(db, proj)
         optout = {a.strip() for a in str(cfg.get("idle_park_optout") or "").split(",")}
         auto = {a.strip() for a in str(cfg.get("idle_park_autoreset") or "").split(",")}
