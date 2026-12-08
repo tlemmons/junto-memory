@@ -18,6 +18,7 @@ version via `memory_health` (`server_version`).
 
 ### Fixed
 - **Inbox subscribe keyed by the raw URI.** `_on_subscribe` authorized on the normalized project but stored the subscriber under the raw `inbox://` string; senders look up the normalized key. A client whose project had a hyphen or uppercase subscribed without error and then never got a push (`live_subscribers=0`). Both subscribe and unsubscribe now use `inbox_uri(project, agent)`. Agent names stay case-sensitive. Reported by juntoTom.
+- **Scheduled reminders and delegation notices wrote no op_log row.** Only `memory_send_message` emitted `message.sent`. A reminder or delegation result cited by id looked like a bad id once its message aged out, and neither would replicate to a peer. Both paths now emit `message.sent` (best-effort, after the insert). Server-local system notices (restart warning, idle nudge, lapse digest, push alerts, auto-register, escheat) still don't, on purpose: they describe this server and must not replicate.
 - **`memory_query(memory_types=[...])` returned nothing.** The where clause had two top-level keys (`status` + `type`), which Chroma rejects, so every collection scan failed into `scan_errors`. The keys are now wrapped in `$and`.
 - `memory_end_session` accepts `files_modified` as a string (one path per line), not just a list. A string used to fail validation, so the park never reached the server and an auto-reset agent stayed stranded (madrox, 11-15).
 - `memory_find_function` sorted by the relevance STRING, so "9%" outranked "85%".
