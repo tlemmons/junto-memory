@@ -15,6 +15,7 @@ version via `memory_health` (`server_version`).
   - `memory_register_function(tags=...)`: omitting it on re-registration keeps the existing tags, and a list replaces them.
   - `memory_find_function(include_inactive=True)` returns archived/superseded refs flagged with `status` + `warning`. Rows now always carry `status`.
   - Retiring a version is the existing `memory_archive_by_tag(tag="sys:old")`.
+- **Project working mode** (interface:junto-project-working-mode-v0, project apron). `memory_project(action="set_mode", name, working_mode="team"|"coordinator")`, admin-gated like `set_stack`; unknown values are refused. `get` and every `list` row gain `working_mode` ("team" when unset) and `lead`: the agent a send to `coordinator` reaches (a live agent named `coordinator`, else the live alias holder; retired rows never count), or null. The lead is worked out at read time in one query for the whole list and is not stored. A label only in v0: routing, delivery and push don't change. Readers treat coordinator mode with no lead as team.
 
 ### Fixed
 - **Inbox subscribe keyed by the raw URI.** `_on_subscribe` authorized on the normalized project but stored the subscriber under the raw `inbox://` string; senders look up the normalized key. A client whose project had a hyphen or uppercase subscribed without error and then never got a push (`live_subscribers=0`). Both subscribe and unsubscribe now use `inbox_uri(project, agent)`. Agent names stay case-sensitive. Reported by juntoTom.
