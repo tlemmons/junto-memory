@@ -1820,10 +1820,12 @@ async def memory_heartbeat(
     if db is None:
         return json.dumps({"error": "MongoDB unavailable"})
 
+    project = normalize_project(session_info.get("project")) or None
     db.agent_status.update_one(
-        {"instance": instance},
+        {"project": project, "instance": instance},
         {
             "$set": {
+                "project": project,
                 "instance": instance,
                 "session_id": session_id,
                 "status": status,
@@ -1847,14 +1849,21 @@ async def memory_heartbeat(
 async def memory_get_agent_status(
     session_id: str,
     instance: str = None,
+    project: str = None,
     ctx: Context = None
 ) -> str:
     """
     Get status of Claude agents.
 
+    Rows are keyed by (project, instance): same-named agents in different
+    projects get separate rows. `project` is null on a row a box reporter
+    couldn't place (interface:context-self-report-v0 v0.3.0).
+
     Args:
         session_id: Your session ID
-        instance: Specific instance to check (omit for all agents)
+        instance: Specific instance to check (omit for all agents). Without
+            `project` this can return one row per project.
+        project: Only rows for this project (omit for all)
     """
     error = require_session(session_id)
     if error:
@@ -1865,21 +1874,29 @@ async def memory_get_agent_status(
         return json.dumps({"error": "MongoDB unavailable"})
 
     query = {"instance": instance} if instance else {}
+    if project:
+        query["project"] = normalize_project(project)
     cursor = db.agent_status.find(query)
 
-    # agent_status rows carry no project (keyed by instance), so a scoped key
-    # resolves its visible instances through the directory (tenant isolation R5).
+    # A scoped key sees rows of its projects (tenant isolation R5). An
+    # unresolved row (project null) has no project to check, so it resolves
+    # visibility through the directory, as all rows did before v0.3.0.
     _scoped = scoped_projects(active_sessions.get(session_id))
-    _visible = None
+    _visible = _scoped_norm = None
     if _scoped is not None:
+        _scoped_norm = {normalize_project(p) for p in _scoped}
         _visible = set(db.agent_directory.distinct(
-            "instance", {"project": {"$in": [normalize_project(p) for p in _scoped]}}))
+            "instance", {"project": {"$in": list(_scoped_norm)}}))
 
     agents = []
     now = utc_now()
     for doc in cursor:
-        if _visible is not None and doc.get("instance") not in _visible:
-            continue
+        if _scoped_norm is not None:
+            if doc.get("project"):
+                if doc["project"] not in _scoped_norm:
+                    continue
+            elif doc.get("instance") not in _visible:
+                continue
         last_hb = parse_timestamp(doc.get("last_heartbeat"))
         stale = False
         if last_hb:
@@ -1898,6 +1915,7 @@ async def memory_get_agent_status(
 
         agents.append({
             "instance": doc["instance"],
+            "project": doc.get("project"),
             "status": doc.get("status", "unknown"),
             "current_task": doc.get("current_task"),
             "tmux_target": doc.get("tmux_target"),
@@ -1942,6 +1960,9 @@ async def memory_report_context(
         session_id: Your session ID
         reports: list of per-agent dicts:
             {instance, context_tokens, context_window,
+             project (optional; else the caller's project for its own agent,
+                 else the project of the only live session with that name,
+                 else unresolved: interface:context-self-report-v0 v0.3.0),
              context_pct (optional; derived tokens*100//window if absent),
              written_at (optional ISO capture time -> context_reported_at; default now.
                  The statusline stamps it once per turn, so a newer one also resets the
@@ -1971,6 +1992,7 @@ async def memory_report_context(
     # one-reporter-per-box model, where a reporter session speaks for others.
     from shared_memory import auth as _auth
     from shared_memory.context_stamp import record_history as record_context_history
+    from shared_memory.context_stamp import resolve_report_project
     from shared_memory.idle_park import note_turn
     _caller = active_sessions.get(session_id) or {}
     _self_only = (_auth.REQUIRE_KEY
@@ -1988,6 +2010,11 @@ async def memory_report_context(
         if _self_only and instance != _caller.get("claude_instance"):
             skipped.append(f"{str(instance)[:40]} (self-report only)")
             continue
+        project = resolve_report_project(r, _caller, active_sessions)
+        if (_self_only and r.get("project")
+                and project != normalize_project(_caller.get("project"))):
+            skipped.append(f"{str(instance)[:40]} (self-report only)")
+            continue
         tokens = r.get("context_tokens")
         window = r.get("context_window")
         if not instance or not isinstance(tokens, int) or tokens <= 0:
@@ -1997,8 +2024,9 @@ async def memory_report_context(
         if pct is None and isinstance(window, int) and window > 0:
             pct = tokens * 100 // window
         db.agent_status.update_one(
-            {"instance": instance},
+            {"project": project, "instance": instance},
             {"$set": {
+                "project": project,
                 "instance": instance,
                 "context_tokens": tokens,
                 "context_window": window,
@@ -2007,8 +2035,8 @@ async def memory_report_context(
             }},
             upsert=True,
         )
-        record_context_history(db, instance, tokens, window, now)
-        note_turn(instance, r.get("written_at"))
+        record_context_history(db, instance, tokens, window, now, project)
+        note_turn(instance, r.get("written_at"), project=project)
         written += 1
 
     from shared_memory.idle_park import apply_reset_results, pending_resets_for

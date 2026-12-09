@@ -231,12 +231,14 @@ def note_session_start(project: str, agent: str, task) -> None:
     _parked.discard((project, agent))
 
 
-def note_turn(agent: str, written_at, now: Optional[float] = None, now_wall=None) -> bool:
+def note_turn(agent: str, written_at, now: Optional[float] = None, now_wall=None,
+              project: Optional[str] = None) -> bool:
     """Reset `agent`'s idle timer from a statusline render time (memory_report_context).
 
-    Only existing timers move: agent_status carries no project, so a render can't
-    arm a new one, and it resets every project's timer for that name (a name clash
-    only means fewer nudges). Renders inside the nudge's re-arm grace are the
+    Only existing timers move: a render can't arm a new one. With `project`
+    (the report's resolved project) only that project's timer moves; without
+    it every project's timer for that name moves (a name clash only means
+    fewer nudges). Renders inside the nudge's re-arm grace are the
     agent answering the nudge and don't count. Returns True if a timer moved.
     """
     from datetime import datetime, timezone
@@ -252,9 +254,14 @@ def note_turn(agent: str, written_at, now: Optional[float] = None, now_wall=None
     now = time.monotonic() if now is None else now
     now_wall = datetime.now(timezone.utc) if now_wall is None else now_wall
     at = now - max(0.0, (now_wall - at_wall).total_seconds())  # future stamps (clock skew) = now
+    from shared_memory.helpers import normalize_project
+
+    want = normalize_project(project) if project else None
     moved = False
     for (_project, name), timer in _timers.items():
         if name != agent or at <= timer["last_real"]:
+            continue
+        if want and normalize_project(_project) != want:
             continue
         nudged_at = timer.get("nudged_at")
         if nudged_at is not None:
@@ -307,7 +314,7 @@ def _threshold_from_config(db, project: str, agent: str) -> int:
         return 0
     min_context = int(cfg.get("idle_park_min_context") or 0)
     if min_context:
-        tokens = _reported_context_tokens(db, agent)
+        tokens = _reported_context_tokens(db, agent, project=project)
         if tokens is not None and tokens < min_context:
             return 0
     return int(minutes)
@@ -320,17 +327,19 @@ def _threshold_from_config(db, project: str, agent: str) -> int:
 CONTEXT_GAUGE_MAX_AGE = timedelta(minutes=30)
 
 
-def _reported_context_tokens(db, agent: str, now: Optional[datetime] = None) -> Optional[int]:
-    """Last context size from the gauge (agent_status is keyed by instance only).
+def _reported_context_tokens(db, agent: str, now: Optional[datetime] = None,
+                             project: Optional[str] = None) -> Optional[int]:
+    """Last context size from the gauge: the (project, agent) row, else the
+    unresolved row (context_stamp.gauge_row).
 
     None when there is no reading, or when it is older than CONTEXT_GAUGE_MAX_AGE
     (or carries no context_reported_at), so callers treat it as unknown.
     """
+    from shared_memory.context_stamp import gauge_row
     from shared_memory.helpers import parse_timestamp, utc_now
 
     try:
-        doc = db.agent_status.find_one(
-            {"instance": agent}, {"context_tokens": 1, "context_reported_at": 1})
+        doc = gauge_row(db, project, agent, {"context_tokens": 1, "context_reported_at": 1})
     except Exception:
         return None
     tokens = (doc or {}).get("context_tokens")
@@ -548,7 +557,7 @@ def nudge_text(db, project: str, minutes: int, agent: Optional[str] = None,
     tz = agent_timezone(db, project, agent)
     clock = "\n\n" + _clock_line(tz, now)
     if _is_night(now, tz) and _on_autoreset(db, project, agent):
-        tokens = _reported_context_tokens(db, agent)
+        tokens = _reported_context_tokens(db, agent, project=project)
         context = f" (your context: ~{tokens // 1000}K tokens)" if tokens else ""
         return subject, NUDGE_AUTORESET_BODY.format(minutes=minutes, context=context) + clock
     rule = _project_idle_policy(db, project)

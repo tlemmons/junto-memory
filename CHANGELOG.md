@@ -24,6 +24,7 @@ version via `memory_health` (`server_version`).
 - `memory_end_session` accepts `files_modified` as a string (one path per line), not just a list. A string used to fail validation, so the park never reached the server and an auto-reset agent stayed stranded (madrox, 11-15).
 - `memory_find_function` sorted by the relevance STRING, so "9%" outranked "85%".
 - `memory_archive_by_tag` / `memory_restore_by_tag` silently skipped a collection that threw. They now return `status: partial` with `errors`, and they stamp `source_status` on the facets/claims rows, as `memory_change_status` already did.
+- Context gauge keyed by (project, instance), not instance alone (interface:context-self-report-v0 v0.3.0). Same-named agents in different projects (e.g. coordinator@nimbus / @apron) shared one `agent_status` row, so idle-park's min-context gate and the learning context stamps could read another project's context. `memory_report_context` items take an optional `project` (else the caller's own, else the only live session's project, else unresolved). `memory_get_agent_status` rows gain `project` and an optional `project` filter. The box reporter sends `JUNTO_PROJECT` when set. Boot migrates the unique indexes on `agent_status` and `context_history`.
 
 ## [1.46.1] - 2026-11-10
 
