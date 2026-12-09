@@ -1326,7 +1326,7 @@ def digest_due(db, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     for task in db.di_tasks.find({"deleted": {"$ne": True}, "schedule": {"$ne": None},
                                   "digest_next_at": {"$ne": None, "$lte": now}}):
         since = now - timedelta(days=1)
-        runs = list(db.di_runs.find({"task_id": task["_id"], "queued_at": {"$gte": since}}))
+        runs = list(db.di_runs.find({"task_id": task["_id"], "queued_at": {"$gte": since}}).sort("queued_at", 1))
         done = [r for r in runs if r["status"] == "done"]
         failed = [r for r in runs if r["status"] == "failed"]
         examined = sum(r.get("items_examined", 0) for r in done)
