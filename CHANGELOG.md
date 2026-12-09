@@ -6,6 +6,10 @@ version via `memory_health` (`server_version`).
 
 ## [Unreleased]
 
+## [1.47.0] - 2026-12-09
+
+Everything merged from PR #20 to PR #54. **Upgrading from 1.43.x–1.46.x:** new indexes and collections are created automatically at boot or first use (`task_events` with a 7-day TTL on first event, `op_log` pointer indexes, the `agent_status`/`context_history` unique index moving to (project, instance), the role registry seed), with no manual step. The global guideline set changes once (invariant layer + "record what worked"), so agents see a new `guidelines.hash` one time.
+
 ### Added
 - **State-spec pointer check** (interface:state-pointer-check-v0; idea from [orbit-spec](https://github.com/las-sal/orbit-spec): position is computed, never stated). When an agent reads its OWN `agent_state` spec, `memory_get_spec` adds `pointer_check`. It lists the ids cited in live sections (Current Task, Next Steps, Blockers, Open…/Waiting/Pending; learnings under Key Context) whose target moved after the spec was written: backlog closed or updated, reminder delivered or cancelled, a reply on the owner's own message, learning superseded, or no record. The check is advisory and never fails the read. Cross-project pointers are resolved through op_log, but only for projects the caller's key can see. Replay over 43 live state specs (219 pointers) found 4 changes, all real, at a mean of 18 ms per spec.
 - op_log indexes `(op_type, ref.doc_id)` and `payload.in_response_to` (sparse), created at boot.
@@ -15,9 +19,26 @@ version via `memory_health` (`server_version`).
   - `memory_register_function(tags=...)`: omitting it on re-registration keeps the existing tags, and a list replaces them.
   - `memory_find_function(include_inactive=True)` returns archived/superseded refs flagged with `status` + `warning`. Rows now always carry `status`.
   - Retiring a version is the existing `memory_archive_by_tag(tag="sys:old")`.
+- **Apron support.**
+  - `memory_start_session(resume=true)` returns a minimal reply for per-task sessions (interface:start-session-resume-v0; #27, #29).
+  - `rebind_session_id` reconnects to the same session instead of starting a new one (#42).
+  - Task-boundary events: the `task_events` collection, the `notifications/junto/task` push for `task_signals=true` sessions, and `memory_task_events` catch-up (interface:junto-task-boundary-v0; #31).
+  - The announce push carries `sent_by_human` (#36).
+  - CLAUDE.md gains the envelope trust rules (#38).
+- **Agent roles** (design:agent-roles-v0). A fixed role registry with role/tech scoping and an admin Roles tab (#24). The guideline write-time conflict check, `memory_guidelines` action `check` (#40). Skills export passes roles/tech (#41). Contrib templates resolve identity from the launcher env first (#43). `scripts/scoped_review.py` for the librarian (#44). pointer_check and unresolved_refs resolve role/tech-scoped learnings (#45).
+- **Global-invariant guideline layer:** 3 code-shipped invariant rules that no project or role rule overrides (#39). The global guideline set also gains "record what worked" (#48).
+- Recall hook: cue query mode + threshold override; the default is unchanged (#34, #35). The recall header is the content head (#25).
+- `memory_define_spec`: an advisory `size_warning` on `state:*` specs over 20K chars (#47).
 - **Project working mode** (interface:junto-project-working-mode-v0, project apron). `memory_project(action="set_mode", name, working_mode="team"|"coordinator")`, admin-gated like `set_stack`; unknown values are refused. `get` and every `list` row gain `working_mode` ("team" when unset) and `lead`: the agent a send to `coordinator` reaches (a live agent named `coordinator`, else the live alias holder; retired rows never count), or null. The lead is worked out at read time in one query for the whole list and is not stored. A label only in v0: routing, delivery and push don't change. Readers treat coordinator mode with no lead as team.
 
 ### Fixed
+- Send dedupe keys on `in_response_to` (#23).
+- Restart warnings push live (#26).
+- `lane_counts.pending_fyi_oldest_age_hours` was always null (#28).
+- Idle nudge: a stale context gauge counts as unknown (#30).
+- Reminders set `expire_at` on materialization and use the live-send destructive regex (#32, #33).
+- Seed: fleet_local global guidelines are not reported as orphans (#37).
+- `memory_store`: `action_required` follows envelope-leak recovery, not redaction (#46).
 - **Inbox subscribe keyed by the raw URI.** `_on_subscribe` authorized on the normalized project but stored the subscriber under the raw `inbox://` string; senders look up the normalized key. A client whose project had a hyphen or uppercase subscribed without error and then never got a push (`live_subscribers=0`). Both subscribe and unsubscribe now use `inbox_uri(project, agent)`. Agent names stay case-sensitive. Reported by juntoTom.
 - **Delegated inference: the §6.4 leak-check backstop was promised but missing.** `complete_run` now runs the secret detector over every restricted-scope output. A hit drops the output (never stored or routed), marks the item `leak_check: blocked (<kinds>)`, and sends a LEAK CHECK task notice to `human:<JUNTO_OWNER_NAME>` and the task owner. Delegation notices (`send_notices`) now get the same secret redaction as `memory_send_message`; they used to skip it.
 - **Scheduled reminders and delegation notices wrote no op_log row.** Only `memory_send_message` emitted `message.sent`. A reminder or delegation result cited by id looked like a bad id once its message aged out, and neither would replicate to a peer. Both paths now emit `message.sent` (best-effort, after the insert). Server-local system notices (restart warning, idle nudge, lapse digest, push alerts, auto-register, escheat) still don't, on purpose: they describe this server and must not replicate.
