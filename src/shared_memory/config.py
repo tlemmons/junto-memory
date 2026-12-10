@@ -65,6 +65,12 @@ def _build_db_registry():
                     "read_only": os.getenv(f"{prefix}READONLY", "true").lower() == "true",
                     "query_timeout": int(os.getenv(f"{prefix}TIMEOUT", "30")),
                     "max_rows": int(os.getenv(f"{prefix}MAX_ROWS", "500")),
+                    # Owning projects (interface:memory-db-project-scope-v0).
+                    # Empty = no project: owner/admin only when auth is on.
+                    "projects": [
+                        p.strip() for p in os.getenv(f"{prefix}PROJECTS", "").split(",")
+                        if p.strip()
+                    ],
                 }
 
 _build_db_registry()
