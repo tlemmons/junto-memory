@@ -134,6 +134,12 @@ def bump_guidelines_version(db, actor: str) -> int:
     return int(doc["value"]) if doc else 1
 
 
+def _iso(value):
+    """A guideline's `updated` as a string. The boot seed stores a BSON datetime,
+    tool writes store an ISO string, and json.dumps refuses datetimes."""
+    return value.isoformat() if hasattr(value, "isoformat") else value
+
+
 def _resolve_named(db, name: str, normalized_scope: str):
     """Find the guideline row `name` for get/delete -> (doc|None, error|None).
 
@@ -238,7 +244,7 @@ async def memory_guidelines(
                 "priority": doc.get("priority", 50),
                 "active": doc.get("active", True),
                 "invariant": bool(doc.get("invariant")),
-                "updated": doc.get("updated", ""),
+                "updated": _iso(doc.get("updated", "")),
                 "updated_by": doc.get("updated_by", ""),
             })
         return json.dumps({"guidelines": guidelines, "count": len(guidelines)}, indent=2)
@@ -322,7 +328,7 @@ async def memory_guidelines(
             "rule": doc["rule"],
             "priority": doc.get("priority", 50),
             "active": doc.get("active", True),
-            "updated": doc.get("updated", ""),
+            "updated": _iso(doc.get("updated", "")),
         }, indent=2)
 
     elif action == "check":

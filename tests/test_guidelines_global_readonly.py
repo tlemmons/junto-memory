@@ -238,3 +238,22 @@ def test_shipped_invariants_carry_the_owner_phrase_verbatim():
                         "invariant_restart_ok"}
     assert gl.OWNER_PHRASE in inv["invariant_guideline_approval"]
     assert gl.OWNER_PHRASE in inv["invariant_restart_ok"]
+
+
+# --- `updated` may be a BSON datetime (backlog_b1073f97e7f3) ---
+# The boot seed writes `updated` as a datetime; tool writes use an ISO string.
+# get/list used to crash with "Object of type datetime is not JSON serializable"
+# (found by grok@junto, plan:grok-junto-compat-v0 run 1).
+
+
+def test_get_with_datetime_updated_returns_iso(monkeypatch):
+    from datetime import datetime, timezone
+    when = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
+    col = FakeGuidelines([{"name": "seeded", "scope": "global", "rule": "r", "updated": when}])
+    res = _run(FakeDB(col), monkeypatch, action="get", name="seeded")
+    assert res["updated"] == when.isoformat()
+
+
+def test_iso_passes_strings_through():
+    assert gl._iso("2026-12-10T00:00:00+00:00") == "2026-12-10T00:00:00+00:00"
+    assert gl._iso("") == ""
