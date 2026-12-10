@@ -256,7 +256,7 @@ def extract_refs(text: str) -> List[str]:
 async def find_unresolved_refs(text: str, db, chroma, project: str) -> List[str]:
     """Existence-check ID refs in ``text``. Returns refs NOT found in the
     scopes this checker can see (caller's project collection + shared
-    collections incl. shared_scoped + mongo messages). Advisory data only —
+    collections incl. shared_scoped + mongo messages + mongo skills). Advisory data only —
     the caller phrases it as "verify if typed from memory", never rejects.
 
     Best-effort by contract: any per-ref lookup failure treats the ref as
@@ -267,13 +267,19 @@ async def find_unresolved_refs(text: str, db, chroma, project: str) -> List[str]
         return []
 
     unresolved: List[str] = []
-    chroma_ids = [r for r in refs if not r.startswith("msg_")]
-    msg_ids = [r for r in refs if r.startswith("msg_")]
+    # msg_* and skill_* live in mongo (db.messages / db.skills) with the id as
+    # _id; everything else is a chroma doc id (backlog_b350add9a0ac).
+    mongo_prefixes = {"msg_": "messages", "skill_": "skills"}
+    chroma_ids = [r for r in refs if not r.startswith(tuple(mongo_prefixes))]
 
-    # msg_* live in mongo with the msg-string as _id.
-    for ref in msg_ids:
+    for ref in refs:
+        coll_name = next(
+            (c for pfx, c in mongo_prefixes.items() if ref.startswith(pfx)), None
+        )
+        if coll_name is None:
+            continue
         try:
-            if db is not None and db.messages.find_one({"_id": ref}, {"_id": 1}) is None:
+            if db is not None and getattr(db, coll_name).find_one({"_id": ref}, {"_id": 1}) is None:
                 unresolved.append(ref)
         except Exception:
             pass
@@ -326,7 +332,7 @@ def advisory_payload(unresolved: List[str]) -> Dict:
         "unresolved_refs": unresolved,
         "unresolved_refs_note": (
             "These ID-shaped references were not found in the scopes this "
-            "server can check (your project + shared + messages). If you "
+            "server can check (your project + shared + messages + skills). If you "
             "typed any from memory, verify with memory_get_by_id before "
             "relying on it — a dangling ID reads as tracked work and "
             "suppresses the instinct to check. If you cited an ID for "
