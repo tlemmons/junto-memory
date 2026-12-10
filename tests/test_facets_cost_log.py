@@ -43,19 +43,15 @@ def test_cost_row_on_success(monkeypatch):
     async def one(*a, **k):
         return "durable"
 
-    async def trig(*a, **k):
-        return ["when X"]
-
     monkeypatch.setattr(claim_gate, "_cached_claim", lambda db, i: None)
     monkeypatch.setattr(claim_gate, "_cache_claim", lambda db, i, c: None)
     monkeypatch.setattr(claim_gate, "extract_claim", fake_claim)
     monkeypatch.setattr(facets, "extract_operation", one)
     monkeypatch.setattr(facets, "extract_shelf_life", one)
-    monkeypatch.setattr(facets, "extract_trigger", trig)
     monkeypatch.setattr(facets, "_store_facets", lambda db, i, f: None)
     asyncio.run(facets._extract_and_store(db, _Chroma(), "learning_x", "T", "body"))
     row = db.facets_cost_log.rows[0]
-    assert row["doc_id"] == "learning_x" and row["calls"] == 4 and row["ok"] is True
+    assert row["doc_id"] == "learning_x" and row["calls"] == 3 and row["ok"] is True
     assert row["seconds"] >= 0 and "model" in row
 
 
@@ -69,4 +65,4 @@ def test_cost_row_on_failure(monkeypatch):
     monkeypatch.setattr(facets, "extract_operation", boom)
     asyncio.run(facets._extract_and_store(db, _Chroma(), "learning_y", "T", "body"))
     row = db.facets_cost_log.rows[0]
-    assert row["ok"] is False and row["calls"] == 3
+    assert row["ok"] is False and row["calls"] == 2
