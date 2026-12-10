@@ -3,7 +3,7 @@
 import json
 import logging
 from datetime import timedelta
-from typing import List
+from typing import List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -59,14 +59,14 @@ def calculate_relevance(distance: float) -> float:
 async def memory_query(
     session_id: str,
     query: str,
-    project: str = None,
-    memory_types: List[str] = None,
+    project: Optional[str] = None,
+    memory_types: Optional[List[str]] = None,
     include_inactive: bool = False,
     include_shared: bool = True,
-    updated_within_days: int = None,
-    expand: bool = None,
-    expand_top: int = None,
-    snippet_length: int = None,
+    updated_within_days: Optional[int] = None,
+    expand: Optional[bool] = None,
+    expand_top: Optional[int] = None,
+    snippet_length: Optional[int] = None,
     limit: int = 3,
     ctx: Context = None
 ) -> str:
@@ -573,7 +573,7 @@ async def memory_query(
 async def memory_get_by_id(
     session_id: str,
     doc_id: str,
-    project: str = None,
+    project: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -816,9 +816,9 @@ async def memory_get_by_id(
 @mcp.tool()
 async def memory_get_active_work(
     session_id: str,
-    project: str = None,
-    instance: str = None,
-    since_hours: int = None,
+    project: Optional[str] = None,
+    instance: Optional[str] = None,
+    since_hours: Optional[int] = None,
     limit: int = 20,
     ctx: Context = None
 ) -> str:

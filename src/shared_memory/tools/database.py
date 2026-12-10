@@ -18,6 +18,7 @@ when their SESSION's project is one of its PROJECTS.
 import json
 import re
 from datetime import datetime
+from typing import Optional
 
 from mcp.server.fastmcp import Context
 
@@ -212,9 +213,9 @@ _TABLE_COLUMNS_MYSQL = """
 async def memory_db(
     session_id: str,
     action: str,
-    database: str = None,
-    query: str = None,
-    table: str = None,
+    database: Optional[str] = None,
+    query: Optional[str] = None,
+    table: Optional[str] = None,
     limit: int = 100,
     ctx: Context = None,
 ) -> str:

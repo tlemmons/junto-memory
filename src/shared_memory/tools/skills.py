@@ -37,7 +37,7 @@ built on top of this authoring layer in a later increment.
 
 import hashlib
 import json
-from typing import List
+from typing import List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -169,16 +169,16 @@ async def memory_register_skill(
     name: str,
     trigger: str,
     steps: str,
-    project: str = None,
-    role: str = None,
-    directory: str = None,
-    preconditions: str = None,
-    gotchas: str = None,
-    depends_on: List[str] = None,
-    tags: List[str] = None,
-    version: str = None,
-    tech: str = None,
-    agent: str = None,
+    project: Optional[str] = None,
+    role: Optional[str] = None,
+    directory: Optional[str] = None,
+    preconditions: Optional[str] = None,
+    gotchas: Optional[str] = None,
+    depends_on: Optional[List[str]] = None,
+    tags: Optional[List[str]] = None,
+    version: Optional[str] = None,
+    tech: Optional[str] = None,
+    agent: Optional[str] = None,
     ctx: Context = None,
 ) -> str:
     """Author (draft) a reusable, task-invoked how-to skill.
@@ -398,7 +398,7 @@ async def memory_register_skill(
 async def memory_confirm_skill(
     session_id: str,
     name_or_id: str,
-    project: str = None,
+    project: Optional[str] = None,
     ctx: Context = None,
 ) -> str:
     """Promote a draft skill to `active` (the trust gate).
@@ -472,7 +472,7 @@ async def memory_confirm_skill(
 async def memory_get_skill(
     session_id: str,
     name_or_id: str,
-    project: str = None,
+    project: Optional[str] = None,
     ctx: Context = None,
 ) -> str:
     """Fetch one skill (full body) by id (skill_*) or by name.
@@ -500,10 +500,10 @@ async def memory_get_skill(
 @mcp.tool()
 async def memory_list_skills(
     session_id: str,
-    project: str = None,
-    status: str = None,
-    role: str = None,
-    directory: str = None,
+    project: Optional[str] = None,
+    status: Optional[str] = None,
+    role: Optional[str] = None,
+    directory: Optional[str] = None,
     include_drafts: bool = True,
     limit: int = 50,
     ctx: Context = None,
@@ -585,7 +585,7 @@ async def memory_pin_skill(
     session_id: str,
     name_or_id: str,
     pin: bool = True,
-    project: str = None,
+    project: Optional[str] = None,
     ctx: Context = None,
 ) -> str:
     """Pin/unpin a skill so it ranks first in listings/surfacing.
@@ -891,10 +891,10 @@ def build_skill_export(
 @mcp.tool()
 async def memory_export_skills(
     session_id: str,
-    project: str = None,
-    role: str = None,
-    directory: str = None,
-    working_directory: str = None,
+    project: Optional[str] = None,
+    role: Optional[str] = None,
+    directory: Optional[str] = None,
+    working_directory: Optional[str] = None,
     limit: int = 25,
     ctx: Context = None,
 ) -> str:

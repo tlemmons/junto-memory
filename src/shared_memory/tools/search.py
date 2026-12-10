@@ -18,7 +18,7 @@ from shared_memory.state import active_sessions
 async def memory_search_global(
     session_id: str,
     query: str,
-    memory_types: List[str] = None,
+    memory_types: Optional[List[str]] = None,
     limit: int = 10,
     ctx: Context = None
 ) -> str:

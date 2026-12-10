@@ -3,7 +3,7 @@
 import json
 import uuid
 from datetime import timedelta
-from typing import Any, Dict, List, Union
+from typing import Any, Dict, List, Optional, Union
 
 from mcp.server.fastmcp import Context
 
@@ -193,23 +193,23 @@ async def memory_start_session(
     project: str,
     claude_instance: str = "unknown",
     task_description: str = "",
-    tmux_target: str = None,
-    role_description: str = None,
-    working_directory: str = None,
-    spawned_by: str = None,
-    api_key: str = None,
-    subscribed_components: List[str] = None,
-    aliases: List[str] = None,
+    tmux_target: Optional[str] = None,
+    role_description: Optional[str] = None,
+    working_directory: Optional[str] = None,
+    spawned_by: Optional[str] = None,
+    api_key: Optional[str] = None,
+    subscribed_components: Optional[List[str]] = None,
+    aliases: Optional[List[str]] = None,
     principal: bool = False,
-    guidelines_held: str = None,
-    timezone: str = None,
-    roles: List[str] = None,
-    tech: List[str] = None,
-    runtime: Dict = None,
+    guidelines_held: Optional[str] = None,
+    timezone: Optional[str] = None,
+    roles: Optional[List[str]] = None,
+    tech: Optional[List[str]] = None,
+    runtime: Optional[Dict] = None,
     resume: bool = False,
     task_signals: bool = False,
     settings_signals: bool = False,
-    rebind_session_id: str = None,
+    rebind_session_id: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -1144,9 +1144,9 @@ async def memory_start_session(
 async def memory_end_session(
     session_id: str,
     summary: str,
-    files_modified: Union[List[str], str] = None,
-    learnings: str = None,
-    handoff_notes: str = None,
+    files_modified: Optional[Union[List[str], str]] = None,
+    learnings: Optional[str] = None,
+    handoff_notes: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """

@@ -1,7 +1,7 @@
 """File locking tools - coordinate exclusive file access."""
 
 import json
-from typing import List
+from typing import List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -128,7 +128,7 @@ async def memory_lock_files(
 @mcp.tool()
 async def memory_unlock_files(
     session_id: str,
-    files: List[str] = None,
+    files: Optional[List[str]] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -184,7 +184,7 @@ async def memory_unlock_files(
 @mcp.tool()
 async def memory_get_locks(
     session_id: str,
-    path_pattern: str = None,
+    path_pattern: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """

@@ -99,7 +99,7 @@ Your fleet's exact boundaries — including merge/deploy gates (e.g. green build
     {
         "name": 'trim_04_knowledge_to_server',
         "priority": 13,
-        "rule": '''PERSISTENT KNOWLEDGE GOES TO THE SERVER — record_learning / store / define_spec / register_function; never to self-made local files (invisible to other agents, lost on repo switch). CC's built-in auto-memory is separate, per-machine, and must never hold anything another agent needs.''',
+        "rule": '''PERSISTENT KNOWLEDGE GOES TO THE SERVER — record_learning / store / define_spec / register_function; never to self-made local files (invisible to other agents, lost on repo switch). Your harness's own local memory (e.g. Claude Code auto-memory) is per-machine and must never hold anything another agent needs.''',
     },
     {
         "name": 'trim_05_record_immediately',
@@ -138,7 +138,7 @@ Your fleet's exact boundaries — including merge/deploy gates (e.g. green build
 
 **DENSITY MECHANICS. Applies to EVERYTHING you emit — terminal reports AND agent-to-agent messages. Peer messages have the same density problem and get read the same way.**
 
-- **WORK SILENTLY, REPORT ONCE.** ⚠️ **No running commentary between tool calls.** The harness prints a marker line for every tool block ("Ran 3 shell commands", "Called junto 3 times"); narrating between blocks scatters those markers down the page and destroys readability. Do the work, then report.
+- **WORK SILENTLY, REPORT ONCE.** ⚠️ **No running commentary between tool calls.** Most harnesses print a marker line for each tool block (Claude Code: "Ran 3 shell commands"); narrating between blocks scatters those markers down the page and destroys readability. Do the work, then report.
 - **BATCH INDEPENDENT TOOL CALLS INTO ONE BLOCK** — three parallel calls render as one marker, not three.
 - ⛔ **NEVER emit a one-sentence paragraph surrounded by blank lines.** It spends a third of a screen on one fact. Biggest single offender.
 - **FACTS IN TABLES OR TIGHT BULLETS**, load-bearing values **bolded** so a skim lands on them.

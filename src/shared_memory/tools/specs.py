@@ -84,12 +84,12 @@ async def memory_define_spec(
     session_id: str,
     name: str,
     content: str,
-    owner: str = None,
-    version: str = None,
+    owner: Optional[str] = None,
+    version: Optional[str] = None,
     spec_type: str = "interface",
-    project: str = None,
-    json_schema: dict = None,
-    tags: List[str] = None,
+    project: Optional[str] = None,
+    json_schema: Optional[dict] = None,
+    tags: Optional[List[str]] = None,
     force: bool = False,
     ctx: Context = None
 ) -> str:
@@ -498,8 +498,8 @@ async def memory_define_spec(
 async def memory_get_spec(
     session_id: str,
     name: str,
-    version: str = None,
-    project: str = None,
+    version: Optional[str] = None,
+    project: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -657,9 +657,9 @@ async def memory_get_spec(
 @mcp.tool()
 async def memory_list_specs(
     session_id: str,
-    project: str = None,
+    project: Optional[str] = None,
     include_versions: bool = False,
-    spec_type: str = None,
+    spec_type: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """

@@ -2,7 +2,7 @@
 
 import json
 import logging
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -100,16 +100,16 @@ async def memory_store(
     title: str,
     content: str,
     memory_type: str,
-    project: str = None,
-    tags: List[str] = None,
-    files_related: List[str] = None,
-    interface_name: str = None,
-    interface_version: str = None,
-    interface_owner: str = None,
-    interface_schema: Dict = None,
-    expires_in_days: int = None,
+    project: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    files_related: Optional[List[str]] = None,
+    interface_name: Optional[str] = None,
+    interface_version: Optional[str] = None,
+    interface_owner: Optional[str] = None,
+    interface_schema: Optional[Dict] = None,
+    expires_in_days: Optional[int] = None,
     force_store: bool = False,
-    scope: str = None,
+    scope: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -432,9 +432,9 @@ async def memory_record_learning(
     session_id: str,
     title: str,
     details: str,
-    project: str = None,
-    tags: List[str] = None,
-    scope: str = None,
+    project: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    scope: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """

@@ -1,7 +1,7 @@
 """Document lifecycle tools - update work status, archive/restore documents."""
 
 import json
-from typing import List
+from typing import List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -25,13 +25,13 @@ async def memory_update_work(
     session_id: str,
     title: str,
     status: str,
-    files_touched: List[str] = None,
-    notes: str = None,
-    blocked_by: str = None,
-    blocked_reason: str = None,
-    waiting_for_signal: str = None,
-    signals: List[str] = None,
-    signal_details: str = None,
+    files_touched: Optional[List[str]] = None,
+    notes: Optional[str] = None,
+    blocked_by: Optional[str] = None,
+    blocked_reason: Optional[str] = None,
+    waiting_for_signal: Optional[str] = None,
+    signals: Optional[List[str]] = None,
+    signal_details: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -248,9 +248,9 @@ async def memory_change_status(
     session_id: str,
     doc_id: str,
     new_status: str,
-    project: str = None,
-    superseded_by: str = None,
-    reason: str = None,
+    project: Optional[str] = None,
+    superseded_by: Optional[str] = None,
+    reason: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -341,8 +341,8 @@ async def memory_verify(
     session_id: str,
     doc_id: str,
     verdict: str,
-    reason: str = None,
-    project: str = None,
+    reason: Optional[str] = None,
+    project: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -435,8 +435,8 @@ async def memory_verify(
 async def memory_archive_by_tag(
     session_id: str,
     tag: str,
-    reason: str = None,
-    project: str = None,
+    reason: Optional[str] = None,
+    project: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -570,7 +570,7 @@ async def memory_archive_by_tag(
 async def memory_restore_by_tag(
     session_id: str,
     tag: str,
-    project: str = None,
+    project: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -685,9 +685,9 @@ async def memory_restore_by_tag(
 async def memory_update_tags(
     session_id: str,
     doc_id: str,
-    add: List[str] = None,
-    remove: List[str] = None,
-    project: str = None,
+    add: Optional[List[str]] = None,
+    remove: Optional[List[str]] = None,
+    project: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """

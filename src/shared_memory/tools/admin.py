@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime
+from typing import Optional
 
 from mcp.server.fastmcp import Context
 
@@ -22,24 +23,24 @@ from shared_memory.state import active_sessions
 async def memory_admin(
     session_id: str,
     action: str,
-    name: str = None,
+    name: Optional[str] = None,
     role: str = "agent",
-    projects: list = None,
+    projects: Optional[list] = None,
     limit: int = 50,
-    event_type: str = None,
-    from_project: str = None,
-    from_agent: str = None,
-    to_project: str = None,
-    to_agent: str = None,
+    event_type: Optional[str] = None,
+    from_project: Optional[str] = None,
+    from_agent: Optional[str] = None,
+    to_project: Optional[str] = None,
+    to_agent: Optional[str] = None,
     dry_run: bool = True,
-    alias_type: str = None,
+    alias_type: Optional[str] = None,
     # Push-control admin args
-    project: str = None,
-    key: str = None,
+    project: Optional[str] = None,
+    key: Optional[str] = None,
     value: object = None,
-    alert_id: str = None,
-    agent: str = None,
-    reason: str = None,
+    alert_id: Optional[str] = None,
+    agent: Optional[str] = None,
+    reason: Optional[str] = None,
     ctx: Context = None,
 ) -> str:
     """

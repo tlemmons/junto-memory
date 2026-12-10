@@ -3,7 +3,7 @@
 import hashlib
 import json
 import logging
-from typing import List
+from typing import List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -38,11 +38,11 @@ async def memory_add_backlog_item(
     title: str,
     description: str,
     priority: str = "medium",
-    project: str = None,
-    assigned_to: str = None,
-    tags: List[str] = None,
-    target_version: str = None,
-    deferred_reason: str = None,
+    project: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    target_version: Optional[str] = None,
+    deferred_reason: Optional[str] = None,
     status: str = "open",
     ctx: Context = None
 ) -> str:
@@ -183,15 +183,15 @@ async def memory_add_backlog_item(
 @mcp.tool()
 async def memory_list_backlog(
     session_id: str,
-    project: str = None,
-    status: str = None,
-    priority: str = None,
-    assigned_to: str = None,
-    target_version: str = None,
-    tags: List[str] = None,
+    project: Optional[str] = None,
+    status: Optional[str] = None,
+    priority: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    target_version: Optional[str] = None,
+    tags: Optional[List[str]] = None,
     tags_match: str = "all",
     include_done: bool = False,
-    updated_within_days: int = None,
+    updated_within_days: Optional[int] = None,
     limit: int = 20,
     include_ideas: bool = False,
     offset: int = 0,
@@ -374,16 +374,16 @@ async def memory_list_backlog(
 async def memory_update_backlog_item(
     session_id: str,
     item_id: str,
-    status: str = None,
-    priority: str = None,
-    assigned_to: str = None,
-    title: str = None,
-    description: str = None,
-    target_version: str = None,
-    deferred_reason: str = None,
-    project: str = None,
-    tags: List[str] = None,
-    comment: str = None,
+    status: Optional[str] = None,
+    priority: Optional[str] = None,
+    assigned_to: Optional[str] = None,
+    title: Optional[str] = None,
+    description: Optional[str] = None,
+    target_version: Optional[str] = None,
+    deferred_reason: Optional[str] = None,
+    project: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    comment: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -592,7 +592,7 @@ async def memory_update_backlog_item(
 async def memory_complete_backlog_item(
     session_id: str,
     item_id: str,
-    resolution: str = None,
+    resolution: Optional[str] = None,
     wont_do: bool = False,
     ctx: Context = None
 ) -> str:

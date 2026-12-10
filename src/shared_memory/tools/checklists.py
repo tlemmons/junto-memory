@@ -1,7 +1,7 @@
 """Checklist tools - shared checklists for coordination."""
 
 import json
-from typing import List
+from typing import List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -16,11 +16,11 @@ async def memory_checklist(
     session_id: str,
     action: str,
     name: str,
-    project: str = None,
-    items: List[str] = None,
-    item_index: int = None,
-    done: bool = None,
-    notes: str = None,
+    project: Optional[str] = None,
+    items: Optional[List[str]] = None,
+    item_index: Optional[int] = None,
+    done: Optional[bool] = None,
+    notes: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
