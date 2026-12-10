@@ -6,6 +6,9 @@ version via `memory_health` (`server_version`).
 
 ## [Unreleased]
 
+### Changed
+- **memory_db follows project access** (interface:memory-db-project-scope-v0, Tom 2026-12-10). New `DB_<NAME>_PROJECTS` env var lists a database's owning projects. With auth on, owner/admin keys see every database. Other roles see a database only when their session's project is in its PROJECTS, and a database without PROJECTS is owner/admin only. `list` is filtered and rows gain `projects`. A denied database returns the same "Access denied" error as a missing one and is audited as `db.access_denied`. **Upgrade step:** set `DB_<NAME>_PROJECTS` for every registered database before restarting, or non-admin agents lose access to it. With auth off, nothing changes.
+
 ### Removed
 - **Facets: trigger extraction retired** (Tom, 2026-12-10). New learnings get claim, operation and shelf_life only; one model call fewer per learning. Existing `trigger` values on older rows are left in place. No reader depended on the field: recall reads only shelf_life, and memory_query/get_by_id pass the facets dict through unchanged. The nightly librarian prompt (junto-sage-ops) no longer rewrites triggers.
 

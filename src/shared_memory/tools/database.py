@@ -8,6 +8,11 @@ Supports mssql and mysql. To add a new database, set env vars:
     DB_<NAME>_USER=<user>
     DB_<NAME>_PASS=<password>
     DB_<NAME>_READONLY=true
+    DB_<NAME>_PROJECTS=<p1>,<p2>   (owning projects; unset = owner/admin only)
+
+Access (interface:memory-db-project-scope-v0, auth on only): owner/admin see
+every database; other roles with the `database` permission see a database only
+when their SESSION's project is one of its PROJECTS.
 """
 
 import json
@@ -26,10 +31,41 @@ from shared_memory.config import (
 from shared_memory.helpers import require_session
 
 
+def _db_allowed(session_info: dict, config: dict) -> bool:
+    """True when this session may use the database described by `config`.
+
+    interface:memory-db-project-scope-v0. Auth disabled = open (as every tool).
+    owner/admin = every database. Otherwise the role needs the `database`
+    permission, the database needs owning projects, and the session's own
+    project must be one of them (and inside the key's scope). A database with
+    no projects is owner/admin only.
+    """
+    from shared_memory import auth
+    if not auth.AUTH_ENABLED:
+        return True
+    role = (session_info or {}).get("role", "agent")
+    if role in ("owner", "admin"):
+        return True
+    if not auth.check_permission(role, "database"):
+        return False
+    projects = config.get("projects") or []
+    project = (session_info or {}).get("project") or ""
+    if not projects or not project:
+        return False
+    if not auth.check_project_access(projects, project):
+        return False
+    scoped = auth.scoped_projects(session_info)
+    return scoped is None or auth.check_project_access(scoped, project)
+
+
+def _allowed_names(session_info: dict) -> list:
+    return [n for n, c in DB_REGISTRY.items() if _db_allowed(session_info, c)]
+
+
 def _get_db_connection(db_name: str):
     """Get a connection to a registered database. Returns (conn, error)."""
     if db_name not in DB_REGISTRY:
-        return None, f"Database '{db_name}' not registered. Available: {list(DB_REGISTRY.keys())}"
+        return None, f"Database '{db_name}' not registered."
 
     config = DB_REGISTRY[db_name]
     db_type = config["type"]
@@ -223,6 +259,8 @@ async def memory_db(
     if action == "list":
         databases = []
         for name, config in DB_REGISTRY.items():
+            if not _db_allowed(session_info, config):
+                continue
             databases.append({
                 "name": name,
                 "type": config["type"],
@@ -230,16 +268,30 @@ async def memory_db(
                 "database": config["database"],
                 "read_only": config.get("read_only", True),
                 "max_rows": config.get("max_rows", 500),
+                "projects": list(config.get("projects") or []),
             })
         return json.dumps({"count": len(databases), "databases": databases}, indent=2)
 
     if not database:
         return json.dumps({"error": "database parameter required"})
 
-    if database not in DB_REGISTRY:
+    if database not in DB_REGISTRY or not _db_allowed(session_info, DB_REGISTRY[database]):
+        # Same answer whether the database is missing or just not yours, so a
+        # scoped key can't probe names (interface:memory-db-project-scope-v0).
+        if database in DB_REGISTRY:
+            try:
+                from shared_memory.audit import log_audit
+                log_audit("db.access_denied", session_info.get("claude_instance", "unknown"),
+                          session_info.get("project", ""),
+                          {"database": database, "action": action,
+                           "role": session_info.get("role", "agent")},
+                          session_id=session_id)
+            except Exception:
+                pass
         return json.dumps({
-            "error": f"Database '{database}' not registered",
-            "available": list(DB_REGISTRY.keys()),
+            "error": (f"Access denied: database '{database}' is not available "
+                      f"to project '{session_info.get('project', '')}'"),
+            "available": _allowed_names(session_info),
         })
 
     config = DB_REGISTRY[database]
