@@ -78,7 +78,8 @@ async def test_set_mode_coordinator_and_back(db, sessions):
     sessions("s1", "x", role="owner")
     out = await _call("s1", action="set_mode", name="alpha", working_mode="Coordinator")
     assert out == {"status": "mode_set", "project": "alpha",
-                   "working_mode": "coordinator", "lead": "emailTriage"}
+                   "working_mode": "coordinator", "lead": "emailTriage",
+                   "settings_version": 1}
     assert (await _call("s1", action="get", name="alpha"))["working_mode"] == "coordinator"
     await _call("s1", action="set_mode", name="alpha", working_mode="team")
     assert (await _call("s1", action="get", name="alpha"))["working_mode"] == "team"

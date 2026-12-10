@@ -78,7 +78,8 @@ def test_apply_setting_rejects_unknown_and_validates(monkeypatch):
 
 
 def test_secret_values_are_masked():
-    assert ui._mask("webhook_token", "abcdef123456") == "••••3456"
+    # No tail either (interface:apron-junto-settings-v0 §5): "••••" only means set.
+    assert ui._mask("webhook_token", "abcdef123456") == "••••"
     assert ui._mask("push_budget", 30) == 30
 
 

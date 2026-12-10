@@ -6,10 +6,19 @@ version via `memory_health` (`server_version`).
 
 ## [Unreleased]
 
+### Added
+- **Shared-settings sync for hosts like Apron** (interface:apron-junto-settings-v0 0.3.0, project apron; Tom 2026-12-10). Generic and off by default.
+  - `settings_version` on project and agent rows, bumped by `memory_project` set_mode, update_agent (role_description / profile) and the /admin roles editor. get/list return it (0 when unset).
+  - `expected_version` on set_mode / update_agent: compare-and-set. A stale write changes nothing and returns `conflict: true` + `current_version`.
+  - Every bump writes a `settings.changed` event (new `settings_events` collection, no TTL). New `memory_project(action="settings_since", name, cursor, limit)` pages through them with an opaque cursor.
+  - `memory_start_session(settings_signals=true)` opts a session into `notifications/junto/settings` push hints for its project.
+  - /admin settings catalog: per-key `allowed` / `min` / `max` (mirroring the validators), `write_role`, `is_set` for secrets, and a section `version`. Writes record an `X-Junto-Via` header in config_changes.
+
 ### Fixed
 - **memory_guidelines get/list no longer crash on seeded rows** (backlog_b1073f97e7f3, found by grok@junto). The boot seed stores `updated` as a datetime, which json.dumps refused ("Object of type datetime is not JSON serializable"); both actions now return it as an ISO string. Default-scope `list` failed outright because it reads every scope.
 
 ### Changed
+- /admin settings no longer show the last 4 characters of a secret (`webhook_token`): set secrets read `••••`.
 - **memory_db follows project access** (interface:memory-db-project-scope-v0, Tom 2026-12-10). New `DB_<NAME>_PROJECTS` env var lists a database's owning projects. With auth on, owner/admin keys see every database. Other roles see a database only when their session's project is in its PROJECTS, and a database without PROJECTS is owner/admin only. `list` is filtered and rows gain `projects`. A denied database returns the same "Access denied" error as a missing one and is audited as `db.access_denied`. **Upgrade step:** set `DB_<NAME>_PROJECTS` for every registered database before restarting, or non-admin agents lose access to it. With auth off, nothing changes.
 
 ### Removed
