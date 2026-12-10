@@ -202,6 +202,9 @@ async def memory_project(
     stack: List[str] = None,
     profile: Dict = None,
     working_mode: str = None,
+    expected_version: int = None,
+    cursor: str = None,
+    limit: int = 100,
     ctx: Context = None
 ) -> str:
     """
@@ -236,6 +239,14 @@ async def memory_project(
         "coordinator" reaches). v0 is a label only: routing, delivery and push
         do not change.
         Required: name (project), working_mode ("team" | "coordinator")
+        Optional: expected_version (compare-and-set on the project's
+        settings_version; a stale value returns conflict=true + current_version)
+
+    action="settings_since" - Shared-settings change events for one project
+        (interface:apron-junto-settings-v0): working_mode, and agents'
+        role_description / profile. Ascending; pass the returned next_cursor
+        (opaque) back as cursor. No cursor = from the beginning.
+        Required: name (project). Optional: cursor, limit (max 200)
 
     action="get" - View project details and all registered agents. Also
         returns working_mode ("team" when unset) and lead (agent name or null).
@@ -305,7 +316,15 @@ async def memory_project(
             api_key_ref}, context_budget, schedule, machine, working_dir,
             delivery}. Replaces the stored profile; {} clears it. roles/tech
             here are used when the agent's start_session omits them. Never
-            put a secret in it (api_key_ref is a reference).
+            put a secret in it (api_key_ref is a reference). Apron's per-agent
+            intent goes under profile.lifecycle {mode, model, park_at,
+            schedule} (interface:apron-junto-settings-v0); Junto stores it
+            and never acts on it.
+        expected_version: For set_mode / update_agent — compare-and-set on the
+            row's settings_version (returned by get/list and by every write).
+            A stale value changes nothing and returns conflict=true +
+            current_version.
+        cursor, limit: For settings_since.
     """
     error = require_session(session_id)
     if error:
@@ -425,20 +444,32 @@ async def memory_project(
         mode = str(working_mode).strip().lower()
         if mode not in WORKING_MODES:
             return json.dumps({"error": f"Unknown working_mode {working_mode!r}. Allowed: {', '.join(WORKING_MODES)}"})
-        result = db.projects.update_one(
-            {"name": project_name},
-            {"$set": {"working_mode": mode, "updated_at": now}}
-        )
-        if result.matched_count == 0:
-            return json.dumps({"error": f"Project '{project_name}' not found"})
+        from shared_memory.settings_events import bump_project
+        version, berr = bump_project(db, project_name, {"working_mode": mode, "updated_at": now},
+                                     ["working_mode"], caller, expected_version)
+        if berr is not None:
+            if berr.get("error") == "not found":
+                return json.dumps({"error": f"Project '{project_name}' not found"})
+            return json.dumps({**berr, "project": project_name})
         lead = resolve_project_leads(db, [project_name]).get(project_name)
         out = {"status": "mode_set", "project": project_name,
-               "working_mode": mode, "lead": lead}
+               "working_mode": mode, "lead": lead, "settings_version": version}
         if mode == "coordinator" and lead is None:
             out["warning"] = (f"No agent answers to '{LEAD_ALIAS}' in {project_name}, "
                               "so readers treat it as team until one does "
                               "(start_session aliases=[\"coordinator\"]).")
         return json.dumps(out)
+
+    # -- SETTINGS_SINCE (interface:apron-junto-settings-v0 §3) --
+    elif action == "settings_since":
+        if not name:
+            return json.dumps({"error": "name (project) required for settings_since"})
+        project_name = name.lower().replace("-", "_").replace(" ", "_")
+        from shared_memory.auth import project_allowed
+        if not project_allowed(session_info, project_name):
+            return json.dumps({"error": f"Access denied for project '{project_name}'"})
+        from shared_memory.settings_events import list_settings_events
+        return json.dumps(list_settings_events(db, project_name, cursor, limit))
 
     # -- GET --
     elif action == "get":
@@ -461,6 +492,7 @@ async def memory_project(
             for key, val in list(a.items()):
                 if isinstance(val, datetime):
                     a[key] = val.isoformat()
+            a["settings_version"] = int(a.get("settings_version") or 0)
 
         return json.dumps({
             "project": project_name,
@@ -470,6 +502,7 @@ async def memory_project(
             **({"stack": project["stack"]} if project.get("stack") else {}),
             "working_mode": project.get("working_mode") or DEFAULT_WORKING_MODE,
             "lead": resolve_project_leads(db, [project_name]).get(project_name),
+            "settings_version": int(project.get("settings_version") or 0),
             "created_by": project.get("created_by"),
             "agent_count": len(agents),
             "agents": agents
@@ -489,6 +522,7 @@ async def memory_project(
                 "owner": proj.get("owner"),
                 "working_mode": proj.get("working_mode") or DEFAULT_WORKING_MODE,
                 "lead": leads.get(proj["name"]),
+                "settings_version": int(proj.get("settings_version") or 0),
                 "agent_count": agent_count,
                 "created_at": proj["created_at"].isoformat() if proj.get("created_at") else None
             })
@@ -638,6 +672,14 @@ async def memory_project(
         existing = db.registered_agents.find_one({"project": project_name, "name": agent})
         if not existing:
             return json.dumps({"error": f"Agent '{agent}' not found in {project_name}"})
+        # Early CAS check so a stale write changes nothing (aliases persist
+        # before the row write); the atomic update below still guards races.
+        if expected_version is not None and int(existing.get("settings_version") or 0) != int(expected_version):
+            cur = int(existing.get("settings_version") or 0)
+            return json.dumps({"error": (f"settings_version conflict: expected {expected_version}, "
+                                         f"current {cur}. Re-read and retry."),
+                               "conflict": True, "current_version": cur,
+                               "project": project_name, "agent": agent})
 
         update_fields = {"updated_at": now}
         if role_description is not None:
@@ -667,10 +709,22 @@ async def memory_project(
         if aliases is not None:
             alias_result = persist_agent_aliases(db, project_name, agent, aliases)
 
-        db.registered_agents.update_one(
-            {"project": project_name, "name": agent},
-            {"$set": update_fields}
-        )
+        # Shared settings (interface:apron-junto-settings-v0): role_description
+        # and profile bump settings_version and emit settings.changed; with
+        # expected_version the whole update is compare-and-set.
+        shared = [f for f in ("role_description", "profile") if f in update_fields]
+        settings_version = None
+        if shared or expected_version is not None:
+            from shared_memory.settings_events import bump_agent
+            settings_version, berr = bump_agent(db, project_name, agent, update_fields,
+                                                shared or ["none"], caller, expected_version)
+            if berr is not None:
+                return json.dumps({**berr, "project": project_name, "agent": agent})
+        else:
+            db.registered_agents.update_one(
+                {"project": project_name, "name": agent},
+                {"$set": update_fields}
+            )
 
         # DUAL-STORE WRITE-THROUGH (coordinator msg_af23da260f8e, 2026-08-07).
         # role_description lives in BOTH registered_agents (roster, written
@@ -703,6 +757,8 @@ async def memory_project(
             "agent": agent,
             "updated_fields": list(update_fields.keys())
         }
+        if settings_version is not None:
+            _resp["settings_version"] = settings_version
         if alias_result is not None:
             _resp["aliases"] = alias_result
         return json.dumps(_resp)
@@ -924,4 +980,4 @@ async def memory_project(
         })
 
     else:
-        return json.dumps({"error": f"Unknown action '{action}'. Must be one of: create, get, list, set_owner, set_stack, set_mode, delete, add_agent, remove_agent, update_agent, decommission, transfer_spec"})
+        return json.dumps({"error": f"Unknown action '{action}'. Must be one of: create, get, list, set_owner, set_stack, set_mode, settings_since, delete, add_agent, remove_agent, update_agent, decommission, transfer_spec"})

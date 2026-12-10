@@ -208,6 +208,7 @@ async def memory_start_session(
     runtime: Dict = None,
     resume: bool = False,
     task_signals: bool = False,
+    settings_signals: bool = False,
     rebind_session_id: str = None,
     ctx: Context = None
 ) -> str:
@@ -296,6 +297,12 @@ async def memory_start_session(
             need to. Re-pass it after every reconnect: the push is bound to
             the transport that called start_session. Missed events:
             memory_task_events. (interface:junto-task-boundary-v0)
+        settings_signals: True = THIS session's inbox subscriptions also
+            receive `notifications/junto/settings` pushes when a shared setting
+            of this session's project changes (working_mode; an agent's
+            role_description / profile). Hosts like Apron set it; agents don't
+            need to. Re-pass after every reconnect. Missed events:
+            memory_project(action="settings_since"). (interface:apron-junto-settings-v0)
         rebind_session_id: Reconnect without a new session (resume-v0 1.2.0).
             Pass the session_id this agent held before its transport dropped.
             If that session is still active (or restored after a restart) and
@@ -753,6 +760,7 @@ async def memory_start_session(
         # the other_claudes briefing block) filters on this flag.
         "is_principal": principal,
         "task_signals": bool(task_signals),
+        "settings_signals": bool(settings_signals),
         "roles": _roles,
         "tech": _tech,
         "runtime": _runtime,

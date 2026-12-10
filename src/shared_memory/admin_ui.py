@@ -69,6 +69,26 @@ DESCRIPTIONS = {
 
 SECRET_KEYS = {"webhook_token"}
 
+# Value bounds shown in the settings catalog (interface:apron-junto-settings-v0
+# §5), so a UI drawn from it (the Apron app) can validate before saving. They
+# MIRROR the checks in push_control / query_config set_config_value, which stay
+# authoritative: keep the two in step. warn_fraction is exclusive at both ends.
+SETTING_LIMITS: Dict[str, Dict[str, Any]] = {
+    "recovery_behavior": {"allowed": ["annotated", "leave_it", "quarantine"]},
+    **{k: {"min": 1} for k in ("depth_cap", "push_budget", "hard_ceiling",
+                               "incident_pad_messages", "incident_pad_seconds")},
+    **{k: {"min": 0} for k in ("idle_park_minutes", "idle_park_min_context",
+                               "action_lapse_days", "action_lapse_responded_days")},
+    "warn_fraction": {"min": 0.0, "max": 1.0, "exclusive": True},
+    "default_snippet_length": {"min": 50, "max": 2000},
+    "default_expand_top": {"min": 0, "max": 50},
+    **{k: {"min": 0.0, "max": 1.0} for k in ("recall_floor", "chunk_min_relevance",
+                                             "chunk_recall_floor", "rerank_min")},
+    "lexical_max": {"min": 0, "max": 5},
+}
+# Every settings write needs the owner role today (admin_ui._auth).
+SETTINGS_WRITE_ROLE = "owner"
+
 
 def _sections():
     from shared_memory import push_control, query_config
@@ -97,8 +117,9 @@ def _jsonable(v):
 
 
 def _mask(key, value):
+    # Secrets never leave the server, not even a tail: "••••" means set.
     if key in SECRET_KEYS and value:
-        return "••••" + str(value)[-4:]
+        return "••••"
     return value
 
 
@@ -221,12 +242,33 @@ def settings_payload(db, project: Optional[str]) -> Dict[str, Any]:
                 "project_value": _mask(key, proj_doc.get(key)) if key in proj_doc else None,
                 "effective": _mask(key, effective.get(key)),
                 "secret": key in SECRET_KEYS,
+                "is_set": bool(effective.get(key)) if key in SECRET_KEYS else None,
+                "write_role": SETTINGS_WRITE_ROLE,
+                **SETTING_LIMITS.get(key, {}),
             })
-        out.append({"id": sid, "title": sec["title"], "settings": rows})
+        out.append({"id": sid, "title": sec["title"], "version": _section_version(db, sid),
+                    "settings": rows})
     return {"project": project, "sections": out}
 
 
-def apply_setting(db, actor: str, body: Dict[str, Any]) -> Dict[str, Any]:
+def _section_version(db, sid: str) -> int:
+    """Changes logged for this section so far (config_changes is append-only),
+    so a client can tell its copy is stale. 0 when unknown."""
+    if db is None:
+        return 0
+    try:
+        return int(db.config_changes.count_documents({"section": sid}))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _via(request) -> Optional[str]:
+    """X-Junto-Via (e.g. "apron:<device>"), recorded in config_changes. Trimmed."""
+    v = request.headers.get("x-junto-via")
+    return v.strip()[:80] if v and v.strip() else None
+
+
+def apply_setting(db, actor: str, body: Dict[str, Any], via: Optional[str] = None) -> Dict[str, Any]:
     """Set or reset one setting and record it in config_changes."""
     sections = _sections()
     sid = body.get("section")
@@ -263,6 +305,7 @@ def apply_setting(db, actor: str, body: Dict[str, Any]) -> Dict[str, Any]:
             "requested": None if key in SECRET_KEYS else new_value,
             "effective_before": None if key in SECRET_KEYS else before,
             "effective_after": None if key in SECRET_KEYS else after,
+            **({"via": via} if via else {}),
         })
     except Exception as e:  # noqa: BLE001
         log.warning("admin: change log write failed (%s)", e)
@@ -345,8 +388,11 @@ def set_agent_roles(db, actor: str, body: Dict[str, Any]) -> Dict[str, Any]:
         return {"error": f"{agent}@{project} has no roster row yet; it gets one at its next session start"}
     profile = dict(row.get("profile") or {})  # profile may be absent or null
     profile["roles"] = clean
-    db.registered_agents.update_one({"_id": row["_id"]},
-                                    {"$set": {"profile": profile, "updated_at": utc_now()}})
+    from shared_memory.settings_events import bump_agent
+    _, berr = bump_agent(db, project, agent, {"profile": profile, "updated_at": utc_now()},
+                         ["profile"], actor)
+    if berr is not None:
+        return berr
     try:
         db.config_changes.insert_one({
             "ts": utc_now(), "actor": actor, "section": "agent_roles",
@@ -415,7 +461,7 @@ def register_admin_routes(mcp, get_mongo) -> None:
             body = json.loads(await request.body() or b"{}")
         except ValueError:
             return JSONResponse({"error": "body must be JSON"}, status_code=400)
-        result = apply_setting(db, f"admin-ui:{a['name']}", body)
+        result = apply_setting(db, f"admin-ui:{a['name']}", body, via=_via(request))
         return JSONResponse(result, status_code=400 if result.get("error") else 200)
 
     @mcp.custom_route("/admin/api/agents", methods=["GET"])

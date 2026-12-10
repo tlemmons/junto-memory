@@ -52,7 +52,18 @@ class _DirCol:
 
 
 class _RegCol(_DirCol):
-    pass
+    def find_one_and_update(self, filt, update, projection=None, return_document=None):
+        # Shared-settings writes go through settings_events._bump (atomic CAS).
+        # The fake ignores the version clause and applies $set + $inc.
+        self.update_calls.append({"filter": filt, "update": update})
+        plain = {k: v for k, v in filt.items() if not k.startswith("$") and k != "settings_version"}
+        for r in self.rows:
+            if all(r.get(k) == v for k, v in plain.items()):
+                r.update(update.get("$set", {}))
+                for k, n in update.get("$inc", {}).items():
+                    r[k] = (r.get(k) or 0) + n
+                return r
+        return None
 
 
 class _ProjCol:
