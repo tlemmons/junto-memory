@@ -761,14 +761,14 @@ async def memory_send_message(
     message: str,
     priority: str = "normal",
     category: str = "info",
-    to_project: str = None,
-    reply_to: str = None,
-    in_response_to: str = None,
-    chain_depth: int = None,
+    to_project: Optional[str] = None,
+    reply_to: Optional[str] = None,
+    in_response_to: Optional[str] = None,
+    chain_depth: Optional[int] = None,
     require_human: bool = False,
     human_interacted: bool = False,
-    component: str = None,
-    subject: str = None,
+    component: Optional[str] = None,
+    subject: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -1256,14 +1256,14 @@ async def memory_get_messages(
     session_id: str,
     include_delivered: bool = False,
     limit: int = 20,
-    message_id: str = None,
-    for_instance: str = None,
-    cursor: str = None,
-    updated_within_days: int = None,
+    message_id: Optional[str] = None,
+    for_instance: Optional[str] = None,
+    cursor: Optional[str] = None,
+    updated_within_days: Optional[int] = None,
     include_seen: bool = False,
     headers_only: bool = False,
-    created_after: str = None,
-    created_before: str = None,
+    created_after: Optional[str] = None,
+    created_before: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -1791,7 +1791,7 @@ async def memory_acknowledge_message(
 async def memory_heartbeat(
     session_id: str,
     status: str = "idle",
-    current_task: str = None,
+    current_task: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -1848,8 +1848,8 @@ async def memory_heartbeat(
 @mcp.tool()
 async def memory_get_agent_status(
     session_id: str,
-    instance: str = None,
-    project: str = None,
+    instance: Optional[str] = None,
+    project: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -1937,8 +1937,8 @@ async def memory_get_agent_status(
 @mcp.tool()
 async def memory_report_context(
     session_id: str,
-    reports: list = None,
-    reset_results: list = None,
+    reports: Optional[list] = None,
+    reset_results: Optional[list] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -2056,8 +2056,8 @@ async def memory_report_context(
 @mcp.tool()
 async def memory_list_agents(
     session_id: str,
-    project: str = None,
-    query: str = None,
+    project: Optional[str] = None,
+    query: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """

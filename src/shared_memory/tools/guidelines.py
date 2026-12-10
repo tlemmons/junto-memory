@@ -1,6 +1,7 @@
 """Guidelines tools - server-managed behavioral rules for agents."""
 
 import json
+from typing import Optional
 
 from mcp.server.fastmcp import Context
 
@@ -163,8 +164,8 @@ def _resolve_named(db, name: str, normalized_scope: str):
 @mcp.tool()
 async def memory_guidelines(
     action: str,
-    name: str = None,
-    rule: str = None,
+    name: Optional[str] = None,
+    rule: Optional[str] = None,
     scope: str = "global",
     priority: int = 50,
     ctx: Context = None

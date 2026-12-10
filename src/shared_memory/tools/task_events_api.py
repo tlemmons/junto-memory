@@ -5,6 +5,7 @@ is the source of truth; the notifications/junto/task push is only a hint.
 """
 
 import json
+from typing import Optional
 
 from shared_memory import task_events
 from shared_memory.app import mcp
@@ -18,11 +19,11 @@ from shared_memory.tools.projects import _is_project_admin
 @mcp.tool()
 async def memory_task_events(
     session_id: str,
-    agent: str = None,
-    project: str = None,
-    since: str = None,
+    agent: Optional[str] = None,
+    project: Optional[str] = None,
+    since: Optional[str] = None,
     limit: int = 100,
-    cursor: str = None,
+    cursor: Optional[str] = None,
 ) -> str:
     """
     Task-boundary events for one agent (interface:junto-task-boundary-v0).

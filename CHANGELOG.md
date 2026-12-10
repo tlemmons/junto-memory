@@ -16,6 +16,7 @@ version via `memory_health` (`server_version`).
 
 ### Fixed
 - **memory_guidelines get/list no longer crash on seeded rows** (backlog_b1073f97e7f3, found by grok@junto). The boot seed stores `updated` as a datetime, which json.dumps refused ("Object of type datetime is not JSON serializable"); both actions now return it as an ISO string. Default-scope `list` failed outright because it reads every scope.
+- **Optional tool args accept an explicit `null`** (backlog_4f8123e53937, found by grok@junto). 210 args across 20 tool modules were typed `x: str = None` (and `int`, `bool`, `List[...]`, `Dict`, `Union[...]`), so the schema said `{"type": "string", "default": null}` and pydantic rejected a client that sent `null` instead of omitting the arg. They are now `Optional[...]`, so the schema is `anyOf [T, null]`. Input schema loosens only; behaviour for omitted args is unchanged. `tests/test_tool_schema_nullable.py` guards every tool.
 
 ### Changed
 - /admin settings no longer show the last 4 characters of a secret (`webhook_token`): set secrets read `••••`.

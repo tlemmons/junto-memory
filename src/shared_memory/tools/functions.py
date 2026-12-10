@@ -4,7 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import Context
 
@@ -61,12 +61,12 @@ async def memory_register_function(
     name: str,
     file: str,
     purpose: str,
-    project: str = None,
-    gotchas: str = None,
-    prefer_over: str = None,
-    requires: List[str] = None,
-    code: str = None,
-    tags: List[str] = None,
+    project: Optional[str] = None,
+    gotchas: Optional[str] = None,
+    prefer_over: Optional[str] = None,
+    requires: Optional[List[str]] = None,
+    code: Optional[str] = None,
+    tags: Optional[List[str]] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -289,7 +289,7 @@ async def memory_register_function(
 async def memory_find_function(
     session_id: str,
     query: str,
-    project: str = None,
+    project: Optional[str] = None,
     include_shared: bool = True,
     limit: int = 5,
     include_inactive: bool = False,
@@ -453,7 +453,7 @@ async def memory_get_enrichment_queue(
 @mcp.tool()
 async def memory_become_librarian(
     session_id: str,
-    project: str = None,
+    project: Optional[str] = None,
     limit: int = 20,
     ctx: Context = None
 ) -> str:
@@ -611,15 +611,15 @@ notes="Enriched X/{len(unenriched)} functions for {target_project}")`.
 async def memory_enrich_function(
     session_id: str,
     func_id: str,
-    signature: str = None,
-    parameters: List[Dict] = None,
-    returns: str = None,
-    calls: List[str] = None,
-    called_by: List[str] = None,
-    side_effects: List[str] = None,
-    complexity: str = None,
-    additional_gotchas: str = None,
-    search_summary: str = None,
+    signature: Optional[str] = None,
+    parameters: Optional[List[Dict]] = None,
+    returns: Optional[str] = None,
+    calls: Optional[List[str]] = None,
+    called_by: Optional[List[str]] = None,
+    side_effects: Optional[List[str]] = None,
+    complexity: Optional[str] = None,
+    additional_gotchas: Optional[str] = None,
+    search_summary: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """

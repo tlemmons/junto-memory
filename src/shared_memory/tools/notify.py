@@ -1,6 +1,7 @@
 """memory_notify: send a message to a PERSON (interface:human-notify-v0)."""
 
 import json
+from typing import Optional
 
 from mcp.server.fastmcp import Context
 
@@ -17,23 +18,23 @@ ACTIONS = ("send", "register", "humans", "status", "test", "claim", "report")
 async def memory_notify(
     session_id: str,
     action: str = "send",
-    to: str = None,
-    subject: str = None,
-    body: str = None,
+    to: Optional[str] = None,
+    subject: Optional[str] = None,
+    body: Optional[str] = None,
     urgency: str = "normal",
     channel: str = "auto",
-    name: str = None,
-    gmail: str = None,
-    slack: str = None,
-    email: str = None,
-    preferred: str = None,
-    quiet_hours: str = None,
-    timezone: str = None,
-    notification_id: str = None,
-    runner_host: str = None,
-    ok: bool = None,
-    provider_id: str = None,
-    error: str = None,
+    name: Optional[str] = None,
+    gmail: Optional[str] = None,
+    slack: Optional[str] = None,
+    email: Optional[str] = None,
+    preferred: Optional[str] = None,
+    quiet_hours: Optional[str] = None,
+    timezone: Optional[str] = None,
+    notification_id: Optional[str] = None,
+    runner_host: Optional[str] = None,
+    ok: Optional[bool] = None,
+    provider_id: Optional[str] = None,
+    error: Optional[str] = None,
     limit: int = 5,
     ctx: Context = None,
 ) -> str:

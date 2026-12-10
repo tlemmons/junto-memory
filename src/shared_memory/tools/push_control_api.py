@@ -13,6 +13,7 @@ and gated behind the existing admin auth surface.
 
 import json
 from datetime import timedelta
+from typing import Optional
 
 from mcp.server.fastmcp import Context
 
@@ -28,7 +29,7 @@ from shared_memory.state import active_sessions
 async def memory_list_alerts(
     session_id: str,
     unacknowledged_only: bool = False,
-    project: str = None,
+    project: Optional[str] = None,
     limit: int = 50,
     ctx: Context = None,
 ) -> str:
@@ -90,8 +91,8 @@ async def memory_list_alerts(
 @mcp.tool()
 async def memory_get_emission_stats(
     session_id: str,
-    agent: str = None,
-    project: str = None,
+    agent: Optional[str] = None,
+    project: Optional[str] = None,
     history_days: int = 0,
     ctx: Context = None,
 ) -> str:

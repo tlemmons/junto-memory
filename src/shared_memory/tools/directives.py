@@ -6,6 +6,7 @@ start and keep surfacing until the recipient acks them here. Acks are per-server
 keyed by (directive key, project, agent)."""
 
 import json
+from typing import Optional
 
 from mcp.server.fastmcp import Context
 
@@ -20,7 +21,7 @@ from shared_memory.state import active_sessions
 async def memory_ack_directive(
     session_id: str,
     key: str,
-    note: str = None,
+    note: Optional[str] = None,
     ctx: Context = None,
 ) -> str:
     """Acknowledge a fleet directive so it stops surfacing for you.
