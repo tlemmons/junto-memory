@@ -274,13 +274,18 @@ class _FakeIdCollection:
         return {"ids": [i for i in (ids or []) if i in self.known]}
 
 
-class _FakeMongo:
-    def __init__(self, known_msgs):
-        self.messages = self
-        self._known = set(known_msgs)
+class _FakeColl:
+    def __init__(self, known):
+        self._known = set(known)
 
     def find_one(self, query, projection=None):
         return {"_id": query["_id"]} if query.get("_id") in self._known else None
+
+
+class _FakeMongo:
+    def __init__(self, known_msgs=(), known_skills=()):
+        self.messages = _FakeColl(known_msgs)
+        self.skills = _FakeColl(known_skills)
 
 
 @pytest.mark.asyncio
@@ -294,6 +299,25 @@ class TestFindUnresolvedRefs:
             "cites msg_aaaaaaaaaaaa and msg_bbbbbbbbbbbb", db, None, "junto"
         )
         assert out == ["msg_bbbbbbbbbbbb"]
+
+    async def test_known_skill_id_is_resolved(self):
+        """skill_* ids live in mongo db.skills, not chroma (backlog_b350add9a0ac)."""
+        db = _FakeMongo(known_skills=["skill_aaaaaaaaaaaa"])
+        out = await find_unresolved_refs(
+            "use skill_aaaaaaaaaaaa, not skill_bbbbbbbbbbbb", db, None, "junto"
+        )
+        assert out == ["skill_bbbbbbbbbbbb"]
+
+    async def test_skill_id_not_sent_to_chroma(self):
+        """A known skill must not be flagged by the chroma pass either."""
+
+        class _Chroma:
+            async def get_or_create_collection(self, name, **_):
+                return _FakeIdCollection([])
+
+        db = _FakeMongo(known_skills=["skill_aaaaaaaaaaaa"])
+        out = await find_unresolved_refs("skill_aaaaaaaaaaaa", db, _Chroma(), "junto")
+        assert out == []
 
     async def test_advisory_never_raises_on_lookup_failure(self):
         """Fail-quiet contract: an infra hiccup must not surface a false alarm."""
