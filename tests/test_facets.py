@@ -2,8 +2,8 @@
 
 Pins the contract-load-bearing behaviors:
   1. Dormant by default — no env knob, no task scheduled, no response field.
-  2. Fail-quiet parsing: bad enum word → operation omitted; digression lines
-     → trigger dropped; >3 trigger lines → trimmed; empty claim → NO facets
+  2. Fail-quiet parsing: bad enum word → operation omitted; trigger is
+     retired (never extracted, never written); empty claim → NO facets
      row at all (claim is guaranteed-non-empty when the container exists).
   3. Claim reuse: a gate-cached claim is never re-extracted.
   4. Stored row carries recipe_version/model/extracted_at stamps.
@@ -110,22 +110,12 @@ def test_full_pipeline_stores_row_and_mirrors_operation(monkeypatch, enabled):
         claim_gate.EXTRACT_SYSTEM: ["The server does X."],
         facets.OPERATION_SYSTEM: ["diagnose"],
         facets.SHELF_LIFE_SYSTEM: ["VOLATILE"],
-        facets.TRIGGER_SYSTEM: [
-            "when the server reports X\nbefore restarting mcp-rag-arch\n"
-            "This note is about X.\nwhen a fourth thing\n"
-        ],
     })
     row = db[facets.FACETS_COLLECTION].rows["learning_x"]
     assert row["claim"] == "The server does X."
     assert row["operation"] == "diagnose"
     assert row["shelf_life"] == "volatile"
-    # digression line dropped, convention lines kept, capped at 3 → here 3rd
-    # valid line exists but "This note is about X." was invalid → 3 total
-    assert row["trigger"] == [
-        "when the server reports X",
-        "before restarting mcp-rag-arch",
-        "when a fourth thing",
-    ]
+    assert "trigger" not in row  # retired 2026-12-10
     assert row["recipe_version"] == facets.FACETS_RECIPE_VERSION
     assert row["model"] and row["extracted_at"]
     # operation mirrored to chroma with existing metadata preserved
@@ -141,12 +131,10 @@ def test_bad_enum_and_bad_shelf_life_are_omitted(monkeypatch, enabled):
         claim_gate.EXTRACT_SYSTEM: ["Claim."],
         facets.OPERATION_SYSTEM: ["NONE"],
         facets.SHELF_LIFE_SYSTEM: ["it depends on many factors"],
-        facets.TRIGGER_SYSTEM: ["no convention lines here"],
     })
     row = db[facets.FACETS_COLLECTION].rows["learning_x"]
     assert "operation" not in row
     assert "shelf_life" not in row
-    assert "trigger" not in row  # empty list is falsy → stripped
     assert row["claim"] == "Claim."
     assert chroma.updates == []  # nothing to mirror
 
@@ -157,7 +145,6 @@ def test_empty_claim_means_no_row(monkeypatch, enabled):
         claim_gate.EXTRACT_SYSTEM: [""],
         facets.OPERATION_SYSTEM: ["diagnose"],
         facets.SHELF_LIFE_SYSTEM: ["DURABLE"],
-        facets.TRIGGER_SYSTEM: ["when x"],
     })
     assert facets.FACETS_COLLECTION not in db.collections or \
         "learning_x" not in db[facets.FACETS_COLLECTION].rows
@@ -172,7 +159,6 @@ def test_gate_cached_claim_is_reused_not_reextracted(monkeypatch, enabled):
         claim_gate.EXTRACT_SYSTEM: [],
         facets.OPERATION_SYSTEM: ["build"],
         facets.SHELF_LIFE_SYSTEM: ["DURABLE"],
-        facets.TRIGGER_SYSTEM: ["when y happens"],
     }, cached_claim="Cached claim.")
     row = db[facets.FACETS_COLLECTION].rows["learning_x"]
     assert row["claim"] == "Cached claim."

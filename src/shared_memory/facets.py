@@ -11,10 +11,10 @@ get indexing signal a topic-embedding cannot carry:
              §operation-enum, msg_1a50fa44207e: diagnose | deploy | config |
              build | query | process | decision | reference); no-match
              → omitted.
-  trigger    ≤3 applies-when conditions, free text, format convention
-             "when <observable condition>" / "before <action> on <object>".
-             Consumers may not HARD-rely on it until the spec's calibration
-             gate passes.
+  trigger    RETIRED 2026-12-10 (Tom): no longer extracted. Rows written
+             before then may still carry it (left in place, never re-written);
+             no reader depends on it. The prompt had a known modality
+             inversion (backlog_4946cdf1d8fa) and nothing consumed the field.
   shelf_life durable | volatile. The classification question is deliberately
              NOT world-state-vs-code-knowledge but "could later evidence
              invalidate this?" (sub amendment msg_0af19e210279): diagnoses /
@@ -104,17 +104,6 @@ SHELF_LIFE_SYSTEM = (
 # worse (volatile 68/100). Don't re-try durable-side wording here; the
 # librarian's nightly override is the correction path (learning on 11-13).
 
-TRIGGER_SYSTEM = (
-    "List the conditions under which a future engineer should look this note "
-    "up. At most 3 conditions, one per line, each phrased exactly as "
-    "\"when <observable condition>\" or \"before <action> on <object>\". "
-    "Be concrete and specific to this note — name the actual symptom, "
-    "command, file, or subsystem. No preamble, no numbering, no bullets."
-)
-
-TRIGGER_MAX_LINES = 3
-TRIGGER_MAX_CHARS = 200
-TRIGGER_MAX_TOKENS = 150
 ONE_WORD_MAX_TOKENS = 8
 
 # ── modality shape flag (coordinator@nimbus msg_b91f7992752a, Tom-approved) ──
@@ -294,28 +283,6 @@ async def extract_shelf_life(client, title: str, content: str) -> Optional[str]:
     return word.lower() if word else None
 
 
-async def extract_trigger(client, title: str, content: str) -> List[str]:
-    raw = await claim_gate._chat(
-        client, TRIGGER_SYSTEM,
-        f"{title}\n\n{content[:claim_gate.CONTENT_HEAD_CHARS]}",
-        TRIGGER_MAX_TOKENS, extract=True, task=_facets_task(),
-    )
-    lines = []
-    for line in (raw or "").splitlines():
-        line = line.strip().lstrip("-*•0123456789. ").strip()
-        if not line:
-            continue
-        low = line.lower()
-        # Enforce the format convention — a line that doesn't open with the
-        # convention is a model digression, not a trigger; drop it.
-        if not (low.startswith("when ") or low.startswith("before ")):
-            continue
-        lines.append(line[:TRIGGER_MAX_CHARS])
-        if len(lines) >= TRIGGER_MAX_LINES:
-            break
-    return lines
-
-
 # ── storage ─────────────────────────────────────────────────────────────────
 
 def _store_facets(db, doc_id: str, facets: Dict) -> None:
@@ -431,23 +398,21 @@ async def _extract_and_store(db, collection, doc_id: str, title: str,
                 _tags = ((_got.get("metadatas") or [{}])[0] or {}).get("tags")
             except Exception:
                 pass
-            calls += 3
+            calls += 2
             operation = await extract_operation(client, title, details, _tags)
             shelf_life = await extract_shelf_life(client, title, details)
-            trigger = await extract_trigger(client, title, details)
 
         _store_facets(db, doc_id, {
             "claim": claim,
             "operation": operation,
-            "trigger": trigger,
             "shelf_life": shelf_life,
         })
         if operation:
             await _mirror_operation_to_chroma(collection, doc_id, operation)
         ok = True
         logger.info(
-            "facets: stored for %s (operation=%s shelf_life=%s triggers=%d)",
-            doc_id, operation, shelf_life, len(trigger),
+            "facets: stored for %s (operation=%s shelf_life=%s)",
+            doc_id, operation, shelf_life,
         )
     except Exception as e:  # noqa: BLE001 - advisory path
         logger.warning("facets: extraction failed for %s (%s) — skipped", doc_id, e)

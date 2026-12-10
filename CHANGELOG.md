@@ -6,6 +6,9 @@ version via `memory_health` (`server_version`).
 
 ## [Unreleased]
 
+### Removed
+- **Facets: trigger extraction retired** (Tom, 2026-12-10). New learnings get claim, operation and shelf_life only; one model call fewer per learning. Existing `trigger` values on older rows are left in place. No reader depended on the field: recall reads only shelf_life, and memory_query/get_by_id pass the facets dict through unchanged. The nightly librarian prompt (junto-sage-ops) no longer rewrites triggers.
+
 ## [1.47.0] - 2026-12-09
 
 Everything merged from PR #20 to PR #54. **Upgrading from 1.43.x–1.46.x:** new indexes and collections are created automatically at boot or first use (`task_events` with a 7-day TTL on first event, `op_log` pointer indexes, the `agent_status`/`context_history` unique index moving to (project, instance), the role registry seed), with no manual step. The global guideline set changes once (invariant layer + "record what worked"), so agents see a new `guidelines.hash` one time.
