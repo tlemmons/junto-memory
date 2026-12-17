@@ -27,6 +27,8 @@ dependencies = [
     # backlog-tracked; v1 receives fixes >=6 months post-v2-stable.
     "mcp[cli]>=1.0.0,<2",
     "chromadb==1.5.9",
+    # <1 pin is load-bearing: tokenizers 1.0.0 (2026-12) removed no_truncation/enable_truncation (chunk_index)
+    "tokenizers>=0.20,<1",
     "pydantic>=2.0.0",
     "uvicorn>=0.30.0",
     "starlette>=0.38.0",
