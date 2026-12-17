@@ -1,6 +1,8 @@
 # <2 pin is load-bearing (mirrors pyproject.toml): SDK v2 renames FastMCP and breaks app.py interposition
 mcp[cli]>=1.0.0,<2
 chromadb==1.5.9
+# <1 pin is load-bearing (mirrors pyproject.toml): tokenizers 1.0.0 removed Tokenizer.no_truncation/enable_truncation used by chunk_index
+tokenizers>=0.20,<1
 pydantic>=2.0.0
 uvicorn>=0.30.0
 starlette>=0.38.0
