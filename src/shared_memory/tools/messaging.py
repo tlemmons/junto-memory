@@ -1934,6 +1934,22 @@ async def memory_get_agent_status(
     })
 
 
+def _older_than_stored(db, project, instance, written_at) -> bool:
+    """True when `written_at` is strictly older than the stored
+    context_reported_at for (project, instance). Missing or unparseable
+    values on either side return False (the report is written)."""
+    new = parse_timestamp(written_at)
+    if new is None:
+        return False
+    try:
+        doc = db.agent_status.find_one(
+            {"project": project, "instance": instance}, {"context_reported_at": 1})
+    except Exception:
+        return False
+    stored = parse_timestamp((doc or {}).get("context_reported_at"))
+    return stored is not None and new < stored
+
+
 @mcp.tool()
 async def memory_report_context(
     session_id: str,
@@ -2019,6 +2035,13 @@ async def memory_report_context(
         window = r.get("context_window")
         if not instance or not isinstance(tokens, int) or tokens <= 0:
             skipped.append(str(instance or r)[:40])
+            continue
+        # Newest capture wins, not last write: a box reporter re-posting an old
+        # context-metrics.json must not replace a newer self-report
+        # (backlog_5388f409b425). Reports without written_at are "now", so they
+        # always pass; unparseable stored values never block.
+        if _older_than_stored(db, project, instance, r.get("written_at")):
+            skipped.append(f"{str(instance)[:40]} (older than stored)")
             continue
         pct = r.get("context_pct")
         if pct is None and isinstance(window, int) and window > 0:
