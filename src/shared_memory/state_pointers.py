@@ -250,3 +250,71 @@ async def check_pointers(db, chroma, project: str, content: str, spec_updated: s
         }
     except Exception as e:  # advisory: never fail get_spec
         return {"error": f"{type(e).__name__}: {e}"}
+
+
+# ── cites-inactive note on any doc (DUNE-lite; Tom 2026-12-18) ─────────────
+# A superseded learning used to warn only its own readers. Docs that CITE it
+# (other learnings, specs, handoffs) read as current. Our docs cite exact
+# ids, so the dependency edges are free: no model call, no graph. This is
+# the pointer_check learning lookup applied to every section of any doc.
+# DUNE (arXiv 2612.03740) found simple invalidation within 0.5 pt of its
+# full propagation graph on derived updates; this is that simple form.
+INACTIVE_CITED = {"superseded", "deprecated"}
+CITES_MAX_PER_DOC = 30
+CITES_MAX_TOTAL = 150
+_LEARNING_ID = re.compile(r"\blearning_[0-9a-f]{16}\b")
+
+
+async def cited_inactive(db, chroma, docs: Dict[str, str], projects: List[str],
+                         allowed: Optional[Callable[[str], bool]] = None) -> Dict[str, List[Dict]]:
+    """{doc_id: [{"id", "status", "superseded_by"?}]} for docs whose text cites
+    a learning that is now superseded or deprecated. Docs with none are absent.
+
+    One batched lookup for all docs: the local collections are the given
+    projects + shared patterns + role/tech-scoped; ids found nowhere there are
+    chased to their op_log home if `allowed` permits (default: deny). A doc's
+    own id is never reported. Advisory: returns {} on any error.
+    """
+    try:
+        cites: Dict[str, List[str]] = {}
+        total = 0
+        for doc_id, text in docs.items():
+            seen: List[str] = []
+            for cid in _LEARNING_ID.findall(text or ""):
+                if cid != doc_id and cid not in seen:
+                    seen.append(cid)
+                if len(seen) >= CITES_MAX_PER_DOC:
+                    break
+            seen = seen[:max(0, CITES_MAX_TOTAL - total)]
+            total += len(seen)
+            if seen:
+                cites[doc_id] = seen
+        if not cites:
+            return {}
+        ids = sorted({c for v in cites.values() for c in v})
+        local = [PROJECT_PREFIX + p for p in dict.fromkeys(p for p in projects if p)]
+        metas = await _resolve_chroma(db, chroma, ids, local + ["patterns", SCOPED_KIND],
+                                      "learning.recorded", allowed or (lambda _c: False))
+        out: Dict[str, List[Dict]] = {}
+        for doc_id, cids in cites.items():
+            rows = []
+            for cid in cids:
+                meta = metas.get(cid) or {}
+                st = meta.get("status") or "active"
+                if st in INACTIVE_CITED:
+                    row = {"id": cid, "status": st}
+                    if meta.get("superseded_by"):
+                        row["superseded_by"] = meta["superseded_by"]
+                    rows.append(row)
+            if rows:
+                out[doc_id] = rows
+        return out
+    except Exception:  # noqa: BLE001 - advisory, never fail a read
+        return {}
+
+
+def cites_inactive_note(rows: List[Dict]) -> str:
+    parts = [f"{r['id']} ({r['status']}" + (f" -> {r['superseded_by']})" if r.get("superseded_by") else ")")
+             for r in rows]
+    return ("This doc cites learning(s) that are no longer current: " + ", ".join(parts)
+            + ". Conclusions built on them may be stale; check the replacement before acting.")

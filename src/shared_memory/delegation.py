@@ -40,7 +40,11 @@ DEFAULT_TZ = "America/Chicago"
 DEFAULT_MODEL = "gpt-oss:20b"  # resisted every injection case; qwen3:14b did not (learning_12b17e9a94c49685)
 LEASE_SECONDS = 600
 LOOP_SECONDS = 30
-RUN_TTL_DAYS = 30
+# 29, not 30: Google Workspace AI Tools Addendum 2(b) (effective 2027-02-01)
+# bars storing data derived from Workspace APIs for MORE than 30 days, and
+# Mongo's TTL sweep runs late. mail:support stores per-email meta + output
+# here (Tom 2026-12-18).
+RUN_TTL_DAYS = 29
 MAX_INSTRUCTIONS_CHARS = 20000
 MAX_TASKS_PER_AGENT = 25
 MAX_ROUTES = 20
