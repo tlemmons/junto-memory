@@ -543,6 +543,29 @@ async def memory_query(
     except Exception:
         pass
 
+    # ── Cites-inactive note (DUNE-lite, Tom 2026-12-18) ──
+    # A row whose body cites a now-superseded/deprecated learning says so, with
+    # the replacement id. One batched lookup over all rows; computed before the
+    # preview trim drops content. Additive fields; best-effort.
+    try:
+        from shared_memory.state_pointers import cited_inactive, cites_inactive_note
+        _sess_q = active_sessions.get(session_id)
+        _projs = [str(r.get("source", ""))[len("project:"):] for r in results
+                  if str(r.get("source", "")).startswith("project:")]
+        _ci = await cited_inactive(
+            get_mongo(), await get_chroma(),
+            {r["id"]: r.get("content", "") for r in results if r.get("id")},
+            _projs + ([project] if project else []),
+            allowed=lambda coll: collection_allowed(_sess_q, coll),
+        )
+        for r in results:
+            rows = _ci.get(r.get("id"))
+            if rows:
+                r["cites_inactive"] = rows
+                r["cites_inactive_note"] = cites_inactive_note(rows)
+    except Exception:
+        pass
+
     # ── Preview-mode trim (backlog_6d5aa1a2849f) ──
     # After sort+limit, decide per-position whether to ship full content or
     # just a snippet. Top-N hits get content when `expand_top > 0`; rest get
@@ -731,6 +754,20 @@ async def memory_get_by_id(
                     )
             except Exception:
                 pass
+        # Cites-inactive note (DUNE-lite, Tom 2026-12-18): any doc type.
+        try:
+            from shared_memory.state_pointers import cited_inactive, cites_inactive_note
+            _sess_g = active_sessions.get(session_id)
+            _ci = await cited_inactive(
+                get_mongo(), await get_chroma(), {found_id: doc or ""},
+                [payload.get("project") or ""],
+                allowed=lambda coll: collection_allowed(_sess_g, coll),
+            )
+            if _ci.get(found_id):
+                payload["cites_inactive"] = _ci[found_id]
+                payload["cites_inactive_note"] = cites_inactive_note(_ci[found_id])
+        except Exception:
+            pass
         # Pull-through join (recall_metrics): if this doc was recall-injected
         # to this project in the last 24h, this fetch IS the follow-through
         # the A2(ii) metric wants. Best-effort, one indexed read.
