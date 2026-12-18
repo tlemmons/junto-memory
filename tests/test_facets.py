@@ -2,8 +2,9 @@
 
 Pins the contract-load-bearing behaviors:
   1. Dormant by default — no env knob, no task scheduled, no response field.
-  2. Fail-quiet parsing: bad enum word → operation omitted; trigger is
-     retired (never extracted, never written); empty claim → NO facets
+  2. Fail-quiet parsing: bad shelf_life word → omitted; trigger (12-10)
+     and operation (12-18) are retired (never extracted, never written,
+     nothing mirrored to Chroma); empty claim → NO facets
      row at all (claim is guaranteed-non-empty when the container exists).
   3. Claim reuse: a gate-cached claim is never re-extracted.
   4. Stored row carries recipe_version/model/extracted_at stamps.
@@ -101,35 +102,30 @@ def _run_pipeline(monkeypatch, db, chroma, chat_responses,
     asyncio.run(facets._extract_and_store(db, chroma, doc_id, "Title", "Details"))
 
 
-def test_full_pipeline_stores_row_and_mirrors_operation(monkeypatch, enabled):
+def test_full_pipeline_stores_row_without_operation(monkeypatch, enabled):
     db, chroma = _FakeMongo(), _FakeChroma(
         metadatas={"learning_x": {"title": "Title", "type": "learning",
                                   "status": "active"}}
     )
     _run_pipeline(monkeypatch, db, chroma, {
         claim_gate.EXTRACT_SYSTEM: ["The server does X."],
-        facets.OPERATION_SYSTEM: ["diagnose"],
         facets.SHELF_LIFE_SYSTEM: ["VOLATILE"],
     })
     row = db[facets.FACETS_COLLECTION].rows["learning_x"]
     assert row["claim"] == "The server does X."
-    assert row["operation"] == "diagnose"
     assert row["shelf_life"] == "volatile"
     assert "trigger" not in row  # retired 2026-12-10
+    assert "operation" not in row  # retired 2026-12-18
     assert row["recipe_version"] == facets.FACETS_RECIPE_VERSION
     assert row["model"] and row["extracted_at"]
-    # operation mirrored to chroma with existing metadata preserved
-    (ids, metas), = chroma.updates
-    assert ids == ["learning_x"]
-    assert metas[0]["facet_operation"] == "diagnose"
-    assert metas[0]["type"] == "learning"
+    # nothing mirrored to chroma any more
+    assert chroma.updates == []
 
 
-def test_bad_enum_and_bad_shelf_life_are_omitted(monkeypatch, enabled):
+def test_bad_shelf_life_is_omitted(monkeypatch, enabled):
     db, chroma = _FakeMongo(), _FakeChroma()
     _run_pipeline(monkeypatch, db, chroma, {
         claim_gate.EXTRACT_SYSTEM: ["Claim."],
-        facets.OPERATION_SYSTEM: ["NONE"],
         facets.SHELF_LIFE_SYSTEM: ["it depends on many factors"],
     })
     row = db[facets.FACETS_COLLECTION].rows["learning_x"]
@@ -143,7 +139,6 @@ def test_empty_claim_means_no_row(monkeypatch, enabled):
     db, chroma = _FakeMongo(), _FakeChroma()
     _run_pipeline(monkeypatch, db, chroma, {
         claim_gate.EXTRACT_SYSTEM: [""],
-        facets.OPERATION_SYSTEM: ["diagnose"],
         facets.SHELF_LIFE_SYSTEM: ["DURABLE"],
     })
     assert facets.FACETS_COLLECTION not in db.collections or \
@@ -157,7 +152,6 @@ def test_gate_cached_claim_is_reused_not_reextracted(monkeypatch, enabled):
     # row; a stored row therefore proves the cache was used.
     _run_pipeline(monkeypatch, db, chroma, {
         claim_gate.EXTRACT_SYSTEM: [],
-        facets.OPERATION_SYSTEM: ["build"],
         facets.SHELF_LIFE_SYSTEM: ["DURABLE"],
     }, cached_claim="Cached claim.")
     row = db[facets.FACETS_COLLECTION].rows["learning_x"]

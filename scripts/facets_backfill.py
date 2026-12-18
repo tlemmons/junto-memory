@@ -147,8 +147,7 @@ async def _process_one(db, chroma, doc_id, project=None):
             {"_id": doc_id}, {"$set": {"doc_status": status}}
         )
         row["doc_status"] = status
-    print(f"  {doc_id}: operation={row.get('operation')} "
-          f"shelf_life={row.get('shelf_life')} triggers={len(row.get('trigger', []))}"
+    print(f"  {doc_id}: shelf_life={row.get('shelf_life')}"
           f"{'  status=' + status if status != 'active' else ''}"
           f"  [{title[:60]}]")
     return row
