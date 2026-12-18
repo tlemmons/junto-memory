@@ -7,10 +7,11 @@ get indexing signal a topic-embedding cannot carry:
   claim      one-sentence assertion — interface:claim-extraction-v0 v1.0.2
              VERBATIM, shared claim cache (`learning_claims`) with the
              write-time gate; never re-extracted when the gate already did.
-  operation  activity class, closed enum (RATIFIED at 8 per spec
-             §operation-enum, msg_1a50fa44207e: diagnose | deploy | config |
-             build | query | process | decision | reference); no-match
-             → omitted.
+  operation  RETIRED 2026-12-18 (Tom): no longer extracted. The 12-03
+             ablation (learning_09b732e5f28c47c8) and the 12-10 review
+             (learning_7e4d402d8b11c8a5) found no reader of it. Rows written
+             before then keep their value, and Chroma metadata keeps
+             `facet_operation` (left in place, never re-written).
   trigger    RETIRED 2026-12-10 (Tom): no longer extracted. Rows written
              before then may still carry it (left in place, never re-written);
              no reader depends on it. The prompt had a known modality
@@ -23,9 +24,8 @@ get indexing signal a topic-embedding cannot carry:
              HARMFUL injections live.
 
 Storage: mongo `learning_facets`, one row per learning doc id, tagged with
-FACETS_RECIPE_VERSION for idempotent backfill. Chroma metadata mirrors ONLY
-`facet_operation` (single scalar — multi-key Chroma where-filters silently
-return nothing, the 28570d4 gotcha; filtering stays single-key + Python).
+FACETS_RECIPE_VERSION for idempotent backfill. Nothing is mirrored to Chroma
+any more (the `facet_operation` mirror went with the operation facet).
 
 Failure posture: identical to the claim gate — ADVISORY, NEVER BLOCKS. The
 learning write has already returned by the time extraction runs (fire-and-
@@ -53,26 +53,6 @@ logger = logging.getLogger(__name__)
 FACETS_RECIPE_VERSION = "0.4.0"
 
 FACETS_COLLECTION = "learning_facets"
-
-OPERATION_ENUM = (
-    "diagnose", "deploy", "config", "build", "query", "process",
-    "decision", "reference",
-)
-
-OPERATION_SYSTEM = (
-    "Classify the primary activity this engineering note is about, as exactly "
-    "one word from this list:\n"
-    "diagnose — debugging, root-causing, explaining a failure\n"
-    "deploy — releasing, restarting, shipping, rollout\n"
-    "config — settings, env vars, infrastructure setup\n"
-    "build — implementing code, features, schemas\n"
-    "query — looking up, reading, searching data or docs\n"
-    "process — workflow, coordination, procedure, policy\n"
-    "decision — a ruling, choice, or standing directive that was decided\n"
-    "reference — an architecture map, survey, or decision-support overview "
-    "with no verdict\n"
-    "Reply with ONLY the one word. If none fits, reply NONE."
-)
 
 SHELF_LIFE_SYSTEM = (
     "Decide whether this engineering note is DURABLE or VOLATILE knowledge.\n"
@@ -220,7 +200,9 @@ def is_park_summary(tags) -> bool:
     """True for a park-summary doc: end_session's auto-written session digest,
     whose body is a list of pointers to the learnings recorded that session.
 
-    Such a doc has no operation OF ITS OWN — it indexes other docs — so
+    Since the operation facet retired (2026-12-18) the live caller is recall's
+    foreign-digest de-weighting (__main__._recall_foreign_digest). History:
+    it was written for the operation facet. Such a doc has no operation OF ITS OWN — it indexes other docs — so
     `reference` is correct by construction. phi4 gets it wrong reliably by
     latching onto whichever pointer it read hardest: the librarian measured
     8/8 overrides in one night's batch (diagnose x7, process x1), which is a
@@ -253,24 +235,6 @@ def _facets_task() -> str:
     """Router X-Infer-Task for facets calls; the nightly backfill sets
     JUNTO_FACETS_TASK=backfill (batch priority)."""
     return os.environ.get("JUNTO_FACETS_TASK", "facets")
-
-
-async def extract_operation(client, title: str, content: str,
-                            tags=None) -> Optional[str]:
-    # SHAPE RULE, PRE-MODEL (librarian-proposed 07-31, adopted; sub released
-    # the hold 2026-08-10 — their bakeoff bar governs the SHARED Stage-1 claim
-    # recipe, not this facet). Deciding in CODE rather than by prompt edit is
-    # deliberate: it cannot move phi4's behaviour because phi4 is not asked,
-    # so it sidesteps the bakeoff constraint entirely — the same move that
-    # made the max_tokens fix safe.
-    if is_park_summary(tags):
-        return "reference"
-    raw = await claim_gate._chat(
-        client, OPERATION_SYSTEM,
-        f"{title}\n\n{content[:claim_gate.CONTENT_HEAD_CHARS]}",
-        ONE_WORD_MAX_TOKENS, extract=True, task=_facets_task(),
-    )
-    return _parse_one_word(raw, OPERATION_ENUM)
 
 
 async def extract_shelf_life(client, title: str, content: str) -> Optional[str]:
@@ -308,19 +272,6 @@ def _store_facets(db, doc_id: str, facets: Dict) -> None:
         "extracted_at": utc_now_iso(),
     })
     db[FACETS_COLLECTION].update_one({"_id": doc_id}, {"$set": row}, upsert=True)
-
-
-async def _mirror_operation_to_chroma(collection, doc_id: str, operation: str) -> None:
-    """Best-effort single-scalar metadata mirror. Merges into the existing
-    metadata dict (Chroma update replaces the metadata payload wholesale, so a
-    naive one-key update would erase title/type/status)."""
-    got = await collection.get(ids=[doc_id], include=["metadatas"])
-    metas = got.get("metadatas") or []
-    if not metas or metas[0] is None:
-        return
-    meta = dict(metas[0])
-    meta["facet_operation"] = operation
-    await collection.update(ids=[doc_id], metadatas=[meta])
 
 
 def needs_extraction(db, doc_id: str) -> bool:
@@ -366,7 +317,10 @@ def get_facets_for_ids(db, doc_ids: List[str]) -> Dict[str, Dict]:
 async def _extract_and_store(db, collection, doc_id: str, title: str,
                              details: str) -> None:
     """The whole pipeline for one learning. Runs detached from the recording
-    request — every failure logs and dies quietly here."""
+    request — every failure logs and dies quietly here.
+
+    `collection` is unused since the operation facet (and its Chroma mirror)
+    retired 2026-12-18; it stays in the signature so callers don't change."""
     started = time.monotonic()
     calls = 0
     ok = False
@@ -390,29 +344,17 @@ async def _extract_and_store(db, collection, doc_id: str, title: str,
                 logger.warning("facets: empty claim for %s — skipping", doc_id)
                 return
 
-            # Tags drive the park-summary shape rule; read them from the
-            # doc's own metadata so no caller signature has to change.
-            _tags = None
-            try:
-                _got = await collection.get(ids=[doc_id], include=["metadatas"])
-                _tags = ((_got.get("metadatas") or [{}])[0] or {}).get("tags")
-            except Exception:
-                pass
-            calls += 2
-            operation = await extract_operation(client, title, details, _tags)
+            calls += 1
             shelf_life = await extract_shelf_life(client, title, details)
 
         _store_facets(db, doc_id, {
             "claim": claim,
-            "operation": operation,
             "shelf_life": shelf_life,
         })
-        if operation:
-            await _mirror_operation_to_chroma(collection, doc_id, operation)
         ok = True
         logger.info(
-            "facets: stored for %s (operation=%s shelf_life=%s)",
-            doc_id, operation, shelf_life,
+            "facets: stored for %s (shelf_life=%s)",
+            doc_id, shelf_life,
         )
     except Exception as e:  # noqa: BLE001 - advisory path
         logger.warning("facets: extraction failed for %s (%s) — skipped", doc_id, e)
