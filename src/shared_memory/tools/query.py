@@ -13,6 +13,7 @@ from shared_memory.app import mcp
 from shared_memory.auth import collection_allowed, project_allowed, scoped_projects
 from shared_memory.clients import get_chroma, get_mongo
 from shared_memory.config import OVERLAP_WINDOW_HOURS, PROJECT_PREFIX, SHARED_PREFIX
+from shared_memory.conflicts import format_conflict_warning
 from shared_memory.decay import STALE_BELOW, is_unreviewed_extract
 from shared_memory.helpers import (
     cleanup_stale_signals,
@@ -241,7 +242,8 @@ async def memory_query(
                     doc_id = proj_results["ids"][0][i] if proj_results["ids"] else None
 
                     staleness = format_staleness_warning(meta)
-                    warning = format_status_warning(status, meta.get("superseded_by"))
+                    warning = (format_status_warning(status, meta.get("superseded_by"), meta.get("rejected_by"))
+                               + format_conflict_warning(meta))
                     if staleness:
                         warning = (warning + " " + staleness).strip() if warning else staleness
 
@@ -296,7 +298,8 @@ async def memory_query(
                             continue
                     status = meta.get("status", "active")
                     staleness = format_staleness_warning(meta)
-                    warning = format_status_warning(status, meta.get("superseded_by"))
+                    warning = (format_status_warning(status, meta.get("superseded_by"), meta.get("rejected_by"))
+                               + format_conflict_warning(meta))
                     if staleness:
                         warning = (warning + " " + staleness).strip() if warning else staleness
                     results.append({
@@ -380,7 +383,8 @@ async def memory_query(
                             "access_count": meta.get("access_count", 0),
                             "authored_by": meta.get("claude_instance"),
                             "verification": meta.get("verification") or "unreviewed",
-                            "warning": staleness if staleness else None,
+                            "warning": ((format_conflict_warning(meta) + " " + staleness).strip()
+                                        or None),
                             **version_labels(meta.get("tags")),
                         })
                         if _is_scoped and meta.get("origin_project"):
@@ -720,6 +724,15 @@ async def memory_get_by_id(
                 payload["verification_reason"] = meta.get("verification_reason")
         if resolved_from:
             payload["resolved_from_prefix"] = resolved_from
+        # Open conflict + typed relations (SOMem A/B, Tom 2026-12-19). Additive.
+        from shared_memory.conflicts import conflict_ids
+        _cw = conflict_ids(meta)
+        if _cw:
+            payload["conflicts_with"] = _cw
+            payload["warning"] = format_conflict_warning(meta).strip()
+        for _rk in ("superseded_by", "rejected_by", "coexists_with"):
+            if meta.get(_rk):
+                payload[_rk] = meta[_rk]
         # Backlog tickets: their fields + comment thread (interface:backlog-ideas-comments-v0 §2).
         if meta.get("type") == "backlog":
             for _k in ("backlog_status", "priority", "assigned_to", "target_version", "created_by"):

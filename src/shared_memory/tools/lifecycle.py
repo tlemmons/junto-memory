@@ -243,6 +243,9 @@ def _stamp_facets_status(doc_ids, new_status: str, now: str) -> bool:
         return False
 
 
+RELATIONS = ("superseded_by", "rejected_by", "coexists_with")
+
+
 @mcp.tool()
 async def memory_change_status(
     session_id: str,
@@ -251,6 +254,8 @@ async def memory_change_status(
     project: Optional[str] = None,
     superseded_by: Optional[str] = None,
     reason: Optional[str] = None,
+    relation: Optional[str] = None,
+    related_id: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -260,6 +265,7 @@ async def memory_change_status(
     - Mark outdated docs as DEPRECATED (still searchable with warning)
     - Mark replaced docs as SUPERSEDED (link to replacement)
     - Archive old docs (excluded from normal search)
+    - Resolve an OPEN CONFLICT the claim gate flagged (see relation)
 
     Prefer this over deletion - it preserves history and context.
 
@@ -268,8 +274,21 @@ async def memory_change_status(
         doc_id: Document ID to update
         new_status: New status (active, deprecated, superseded, archived)
         project: Project (if project-specific doc)
-        superseded_by: ID of replacement document (if superseding)
+        superseded_by: ID of replacement document (if superseding). Same as
+            relation="superseded_by", related_id=<id>.
         reason: Reason for status change
+        relation: How doc_id relates to related_id. One of:
+            "superseded_by" - a newer doc replaces this one;
+            "rejected_by"   - related_id shows this one was wrong;
+            "coexists_with" - both hold, in different contexts (use
+                              new_status="active"; it closes the conflict
+                              without retiring either doc).
+            Needs related_id.
+        related_id: The other doc's ID for `relation`.
+
+    Open conflicts: moving doc_id off "active" closes all of its open
+    conflicts; staying "active" with a relation closes only the pair with
+    related_id. Both sides of a closed pair lose the flag.
     """
     error = require_session(session_id)
     if error:
@@ -277,6 +296,21 @@ async def memory_change_status(
 
     if new_status not in DOC_STATUSES:
         return json.dumps({"error": f"Invalid new_status. Must be one of: {DOC_STATUSES}"}, indent=2)
+
+    # Typed relations (SOMem B, Tom 2026-12-19). The legacy superseded_by arg
+    # is the superseded_by relation.
+    if relation is not None and relation not in RELATIONS:
+        return json.dumps({"error": f"Invalid relation. Must be one of: {list(RELATIONS)}"}, indent=2)
+    if relation and not related_id:
+        return json.dumps({"error": f"relation={relation!r} needs related_id."}, indent=2)
+    if related_id and not relation:
+        return json.dumps({"error": f"related_id needs relation (one of {list(RELATIONS)})."}, indent=2)
+    if superseded_by and relation and not (relation == "superseded_by" and related_id == superseded_by):
+        return json.dumps({"error": "Pass either superseded_by or relation/related_id, not both."}, indent=2)
+    if superseded_by and not relation:
+        relation, related_id = "superseded_by", superseded_by
+    if relation == "superseded_by":
+        superseded_by = related_id
 
     chroma = await get_chroma()
     now = utc_now_iso()
@@ -297,8 +331,25 @@ async def memory_change_status(
 
     if superseded_by:
         meta["superseded_by"] = superseded_by
+    if relation == "rejected_by":
+        meta["rejected_by"] = related_id
+    elif relation == "coexists_with":
+        from shared_memory.conflicts import parse_ids
+        _co = parse_ids(meta.get("coexists_with"))
+        if related_id not in _co:
+            _co.append(related_id)
+        meta["coexists_with"] = ",".join(_co)
     if reason:
         meta["status_change_reason"] = reason
+
+    # Close open conflicts (SOMem A). Leaving "active" settles all of them;
+    # a relation while staying active settles just that pair.
+    conflicts_closed: list = []
+    if meta.get("conflicts_with"):
+        from shared_memory.conflicts import resolve_conflicts
+        _only = None if new_status != "active" else ([related_id] if related_id else [])
+        if _only is None or _only:
+            meta, conflicts_closed = await resolve_conflicts(collection, doc_id, meta, only=_only)
 
     await collection.update(
         ids=[doc_id],
@@ -326,6 +377,8 @@ async def memory_change_status(
         "old_status": old_status,
         "new_status": new_status,
         "superseded_by": superseded_by,
+        **({"relation": relation, "related_id": related_id} if relation else {}),
+        **({"conflicts_closed": conflicts_closed} if conflicts_closed else {}),
         "message": f"Document marked as {new_status}. " +
                    ("It will show warnings when retrieved." if new_status != "archived"
                     else "It is now excluded from normal searches.")
