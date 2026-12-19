@@ -383,6 +383,11 @@ async def memory_start_session(
         maybe_reap_pending_agents(get_mongo(), active_sessions)
     except Exception as _gc_err:  # noqa: BLE001
         print(f"[MCP] pending-agent GC scan failed (non-fatal): {_gc_err}")
+    try:
+        from shared_memory.identity_gc import maybe_reap_worker_rows
+        maybe_reap_worker_rows(get_mongo(), active_sessions)
+    except Exception as _wgc_err:  # noqa: BLE001
+        print(f"[MCP] worker-row GC scan failed (non-fatal): {_wgc_err}")
 
     # ── Drain gate ──
     # When an operator has set drain=true via memory_admin (typically during a
@@ -666,7 +671,8 @@ async def memory_start_session(
             if _is_worker or spawned_by:
                 _is_worker = True
                 if not claude_instance.startswith("worker_"):
-                    claude_instance = f"worker_{uuid.uuid4().hex[:4]}"
+                    # 8 hex: at 4 hex, 50 workers had ~2% odds of sharing an id.
+                    claude_instance = f"worker_{uuid.uuid4().hex[:8]}"
 
             # Auto-register in agent directory (activity tracking, separate from registry)
             update_fields = {
@@ -1118,8 +1124,10 @@ async def memory_start_session(
         output["worker"] = {
             "auto_id": claude_instance,
             "spawned_by": spawned_by or "unknown",
-            "note": "You are a worker agent. You can add backlog items and learnings but cannot receive messages. "
-                    "Your session will auto-expire."
+            "note": "You are a worker agent. You receive direct messages sent to your worker id, "
+                    "but not broadcasts. Your tool access is the same as any agent's (not limited): "
+                    "keep Junto writes to what your orchestrator asked for. Your directory row is "
+                    "removed after the idle grace window."
         }
     if _needs_role_description:
         output["action_needed"] = (

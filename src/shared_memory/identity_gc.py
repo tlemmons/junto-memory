@@ -5,7 +5,8 @@ registered one-shots (probes, temp helpers, mis-boots) stop accumulating as
 addressable ghosts that silently swallow mis-routed messages.
 
 Parameters as ratified by coordinator@nimbus (msg_7bfb4018d26e) + memory:
-- PENDING TIER ONLY. named/admin/worker rows are never touched — the
+- PENDING TIER ONLY here. named/admin rows are never touched; worker_*
+  directory rows have their own sweep (maybe_reap_worker_rows, same knobs) — the
   pending/named boundary is the destructive gate, which is why the fleet's
   legitimate long-livers were promoted to named before this shipped
   (2026-07-12, Tom-approved).
@@ -126,6 +127,66 @@ def maybe_reap_pending_agents(db, active_sessions: Dict[str, dict]) -> List[dict
 
     if reaped:
         logger.info("pending-agent GC reaped %d ghost(s): %s", len(reaped), reaped)
+    return reaped
+
+
+WORKER_META_ID = "worker_reap"
+
+
+def maybe_reap_worker_rows(db, active_sessions: Dict[str, dict]) -> List[dict]:
+    """Remove stale agent_directory rows of fan-out WORKERS (worker_* ids).
+
+    Workers never get a registered_agents row, so the pending reaper above
+    never sees them and their directory rows piled up forever. Same knobs and
+    guards as the pending reaper: JUNTO_PENDING_REAP_ENABLED, the grace window
+    (JUNTO_PENDING_REAP_GRACE_HOURS), live-session guard, open-obligation
+    BLOCK, own throttle marker. Only directory rows go; artifacts stay."""
+    if db is None or not reap_enabled():
+        return []
+
+    now = datetime.now(timezone.utc)
+    meta = db[META_COLLECTION].find_one({"_id": WORKER_META_ID})
+    if meta and _as_utc(meta.get("last_swept")) > now - timedelta(minutes=THROTTLE_MINUTES):
+        return []
+    db[META_COLLECTION].update_one(
+        {"_id": WORKER_META_ID}, {"$set": {"last_swept": now}}, upsert=True
+    )
+
+    live = {
+        (info.get("project"), info.get("claude_instance"))
+        for info in active_sessions.values()
+    }
+    cutoff = now - timedelta(hours=_grace_hours())
+
+    reaped: List[dict] = []
+    for row in list(db.agent_directory.find({"instance": {"$regex": "^worker_"}})):
+        proj, name = row.get("project"), row.get("instance")
+        if not name or not name.startswith("worker_"):
+            continue
+        if (proj, name) in live:
+            continue
+        # last_seen is a naive datetime on old rows and an ISO string on newer
+        # ones; _as_utc handles both (missing = ancient).
+        if _as_utc(row.get("last_seen")) >= cutoff:
+            continue
+        if db.messages.count_documents(
+            {"to_instance": name, "to_project": proj, "obligation": "open"}
+        ) > 0:
+            continue
+        db.agent_directory.delete_many({"project": proj, "instance": name})
+        reaped.append({"project": proj, "agent": name})
+        try:
+            from shared_memory.audit import log_audit
+            log_audit("agent.reaped", name, proj, {
+                "tier": "worker",
+                "last_seen": str(row.get("last_seen")),
+                "grace_hours": _grace_hours(),
+            })
+        except Exception:
+            pass
+
+    if reaped:
+        logger.info("worker GC removed %d stale worker row(s): %s", len(reaped), reaped)
     return reaped
 
 
