@@ -239,3 +239,49 @@ async def test_remove_agent_still_protects_real_coordinator(_proj):
     resp = json.loads(raw)
     assert "error" in resp
     assert "session history" in resp["error"]
+
+
+# ---------------------------------------------------------------------------
+# worker_* directory-row GC (fan-out small tier, 2026-12-19)
+# ---------------------------------------------------------------------------
+
+def _wrow(name, project="nimbus", last_seen=None):
+    return {"project": project, "instance": name, "last_seen": last_seen}
+
+
+def test_worker_gc_disabled_is_noop(monkeypatch):
+    monkeypatch.delenv("JUNTO_PENDING_REAP_ENABLED", raising=False)
+    db = _DB([])
+    db.agent_directory.rows = [_wrow("worker_ab12", last_seen=_ago(1000))]
+    assert identity_gc.maybe_reap_worker_rows(db, {}) == []
+    assert db.agent_directory.delete_many_calls == []
+
+
+def test_worker_gc_reaps_stale_workers_only(_reap_on):
+    db = _DB([])
+    db.agent_directory.rows = [
+        _wrow("worker_old1", last_seen=_ago(100)),                     # naive-ish dt, stale
+        _wrow("worker_old2", last_seen=_ago(200).isoformat()),         # ISO string, stale
+        _wrow("worker_new", last_seen=_ago(1)),                        # inside grace
+        _wrow("named-agent", last_seen=_ago(1000)),                    # regex miss guard
+        _wrow("worker_live", last_seen=_ago(100)),                     # live session
+        _wrow("worker_owes", last_seen=_ago(100)),                     # open obligation
+    ]
+    db.messages = _Messages({("nimbus", "worker_owes")})
+    sessions = {"s": {"project": "nimbus", "claude_instance": "worker_live"}}
+    reaped = identity_gc.maybe_reap_worker_rows(db, sessions)
+    assert {r["agent"] for r in reaped} == {"worker_old1", "worker_old2"}
+    assert db.agent_directory.find_filters == [{"instance": {"$regex": "^worker_"}}]
+    assert db.registered_agents.deleted == []
+
+
+def test_worker_gc_own_throttle(_reap_on):
+    db = _DB([])
+    db.agent_directory.rows = [_wrow("worker_old1", last_seen=_ago(100))]
+    db._meta_col.meta[identity_gc.WORKER_META_ID] = {
+        "_id": identity_gc.WORKER_META_ID,
+        "last_swept": datetime.now(timezone.utc) - timedelta(minutes=2),
+    }
+    assert identity_gc.maybe_reap_worker_rows(db, {}) == []
+    # the pending sweep's marker is separate and untouched
+    assert identity_gc.META_ID not in db._meta_col.meta
