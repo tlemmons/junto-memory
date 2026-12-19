@@ -666,12 +666,23 @@ async def memory_record_learning(
         )
         result["similar_prior"] = similar_prior
         if contradicted:
+            # SOMem A (Tom 2026-12-19): flag both sides as an open conflict so
+            # an unresolved contradiction stops being silent. A flag, never a
+            # status change — both notes stay in default queries, with a warning.
+            from shared_memory.conflicts import mark_conflicts
+            _marked = await mark_conflicts(collection, doc_id, contradicted, utc_now_iso())
+            if _marked:
+                result["conflict_open"] = contradicted
             result["note"] = (
                 f"CONTRADICTION: per the claim classifier, this learning "
                 f"contradicts {', '.join(contradicted)} — one of them is wrong. "
-                "If the prior no longer holds, supersede it: memory_change_status("
-                "doc_id=..., new_status='superseded', reason=...). If the prior "
-                "is still right, re-check this note before relying on it. "
+                + ("Both are now flagged as an OPEN CONFLICT (still active, shown "
+                   "with a warning) until resolved. " if _marked else "")
+                + "If the prior no longer holds: memory_change_status(doc_id=<prior>, "
+                "new_status='superseded', relation='superseded_by', related_id=<this id>). "
+                "If THIS note is wrong: change_status on it with relation='rejected_by'. "
+                "If both hold in different contexts: change_status(new_status='active', "
+                "relation='coexists_with', related_id=<other>). "
                 "(Advisory — both records exist until you act.)"
             )
         else:

@@ -329,10 +329,13 @@ def format_staleness_warning(meta: dict) -> str:
     return ""
 
 
-def format_status_warning(status: str, superseded_by: str = None) -> str:
+def format_status_warning(status: str, superseded_by: str = None, rejected_by: str = None) -> str:
     """Generate warning for non-active documents."""
     if status == "active":
         return ""
+    if rejected_by:
+        return (f"\n⚠️ WARNING: This document was REJECTED ({status.upper()}) — "
+                f"shown wrong by {rejected_by}.\n")
     if status == "deprecated":
         return "\n⚠️ WARNING: This document is DEPRECATED. It may be outdated or no longer recommended.\n"
     if status == "superseded":

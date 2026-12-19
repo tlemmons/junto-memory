@@ -94,6 +94,10 @@ async def memory_admin(
                        reads current state. When draining, memory_start_session refuses
                        new sessions (existing continue). Resets on process restart.
                        Args: value (bool|None), reason (optional explanatory note).
+        list_conflicts - Open contradicted learning pairs (claim gate said
+                       CONTRADICTS, nobody resolved it yet). Args: project=None
+                       (all visible collections), limit. Resolve a pair with
+                       memory_change_status(relation=..., related_id=...).
         broadcast_restart_warning - Owner-only. Fans out a system@junto restart-warning
                        notice to every active agent (deduped by instance+project).
                        Notice is push-enabled. Args:
@@ -175,6 +179,36 @@ async def memory_admin(
             write_error = require_auth(session_info, "admin.write")
             if write_error:
                 return json.dumps({"error": write_error})
+
+    # ── Open learning conflicts (SOMem A, Tom 2026-12-19) ──
+    if action == "list_conflicts":
+        from shared_memory.auth import collection_allowed
+        from shared_memory.clients import get_chroma
+        from shared_memory.config import PROJECT_PREFIX, SHARED_PREFIX
+        from shared_memory.conflicts import list_open_conflicts
+        chroma = await get_chroma()
+        want = None
+        if project:
+            want = PROJECT_PREFIX + project.lower().replace("-", "_").replace(" ", "_")
+        out, errors = [], []
+        for col in await chroma.list_collections():
+            if not (col.name.startswith(PROJECT_PREFIX) or col.name.startswith(SHARED_PREFIX)):
+                continue
+            if want and col.name != want:
+                continue
+            if not collection_allowed(session_info, col.name):
+                continue
+            try:
+                for pair in await list_open_conflicts(col, limit=max(1, int(limit or 50)) * 4):
+                    pair["collection"] = col.name
+                    out.append(pair)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{col.name}: {type(e).__name__}: {str(e)[:120]}")
+        out.sort(key=lambda p: p.get("marked_at") or "")
+        res = {"open_conflicts": out[: max(1, int(limit or 50))], "count": len(out)}
+        if errors:
+            res["scan_errors"] = errors
+        return json.dumps(res, default=str)
 
     # ── Graceful-restart ops ──
     if action == "drain":
@@ -525,6 +559,6 @@ async def memory_admin(
                 "push_control_reset_config, push_control_ack_alert, "
                 "push_control_unsuspend_agent, query_get_config, "
                 "query_set_config, query_reset_config, role_list, role_add, "
-                "role_update, role_retire, role_reactivate, tech_usage"
+                "role_update, role_retire, role_reactivate, tech_usage, list_conflicts"
             )
         })
