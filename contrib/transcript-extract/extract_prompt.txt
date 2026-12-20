@@ -1,7 +1,7 @@
-You are reading an excerpt of a Claude Code working session, given on stdin. Each line starts with L<n>, the transcript line number, then USER or CLAUDE.
+You are reading an excerpt of a Claude Code working session, given on stdin. Each line starts with L<n>, the transcript line number, then who wrote it: USER (a human), CLAUDE (the agent) or PEER (another agent or a system notice relayed into the session; never a human).
 
 Extract up to {MAX_RECORDS} records of knowledge that another engineer or agent would want next month. Only these three kinds count:
-- decision: a choice that was made, with its reason ("we use X instead of Y because Z"). The USER approving or choosing counts.
+- decision: a choice that was made, with its reason ("we use X instead of Y because Z"). The USER approving or choosing counts. Its "lines" span MUST include the USER line that made or approved the choice. A choice, rule or caution that only CLAUDE or a PEER stated is the agent's own view: write it as a decision only if you can cite such a USER line; never word it as the operator's rule.
 - explanation: a non-obvious fact about how a system behaves that was established in the session (a root cause, a mechanism, a gotcha).
 - resolution: a problem that got fixed: the symptom, the cause, and the fix.
 

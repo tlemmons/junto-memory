@@ -66,6 +66,12 @@ MAX_TOOL_INPUT_CHARS = 200   # tool_use rows keep a short hint, not the payload
 DUPLICATE_RELEVANCE = 85     # skip a record when memory_query's top hit is >= this %
 RUN_DEADLINE_SECONDS = int(os.environ.get("JUNTO_EXTRACT_DEADLINE", "3000"))
 KINDS = ("decision", "explanation", "resolution")
+# A "decision" the cited lines don't tie to a human (no USER line in the span)
+# is the agent's own choice or caution. It is still written, but as this kind,
+# so retrieval never presents an agent's opinion as the operator's rule
+# (sageBuild 12-19: an agent's "No OTA in season" self-caution came back as
+# kind:decision and was relayed to the operator as his rule).
+AGENT_DECISION_KIND = "agent_choice"
 DUPLICATE_PROBE_LIMIT = 3    # memory_query sorts within a relevance band, so the top row isn't always the closest
 
 # Tools whose call means the session already saved this knowledge. Register_function
@@ -159,16 +165,37 @@ def strip_status(record):
     return {**record, "details": " ".join(kept)}
 
 
+_CHANNEL_RE = re.compile(r"^<channel\b([^>]*)>", re.S)
+
+
+def speaker(text):
+    """Who wrote a transcript `user` text row: "USER" for a human (a raw
+    terminal prompt, or an Apron <channel source="human"> / sent_by_human relay)
+    or "PEER" for anything another agent or the host injected (other channel
+    sources, task notifications)."""
+    m = _CHANNEL_RE.match(text)
+    if m:
+        attrs = m.group(1)
+        if re.search(r'\bsource="human"', attrs) or re.search(r'\bsent_by_human="true"', attrs):
+            return "USER"
+        return "PEER"
+    if text.startswith("<task-notification"):
+        return "PEER"
+    return "USER"
+
+
 def sanitize(path, start_line):
     """Transcript lines after start_line -> (rendered text with L<n> markers,
-    session_id, total_lines, skip_reason)."""
+    session_id, total_lines, skip_reason, human_lines). human_lines is the set
+    of transcript line numbers carrying human-authored text."""
     rows, session_id, n = [], None, 0
+    human_lines = set()
     try:
         fh = open(path, errors="replace")
     except FileNotFoundError:
         # Deleted between the directory listing and now (CC prunes old
         # transcripts); skip it rather than kill the whole run.
-        return "", None, 0, "transcript vanished"
+        return "", None, 0, "transcript vanished", set()
     with fh:
         for n, line in enumerate(fh, 1):
             try:
@@ -177,7 +204,7 @@ def sanitize(path, start_line):
                 continue
             session_id = session_id or d.get("sessionId")
             if d.get("entrypoint") == "sdk-cli":
-                return "", session_id, n, "headless claude -p session (librarian/extractor runs)"
+                return "", session_id, n, "headless claude -p session (librarian/extractor runs)", set()
             if n <= start_line or d.get("type") not in ("user", "assistant"):
                 continue
             if d.get("isMeta") or d.get("isSidechain"):
@@ -191,9 +218,33 @@ def sanitize(path, start_line):
                     text = re.sub(r"<system-reminder>.*?</system-reminder>", "", text, flags=re.DOTALL).strip()
                     if not text:
                         continue
-                rows.append(f"L{n} {who}: {text}")
+                label = who
+                if who == "USER" and kind == "text":
+                    label = speaker(text)
+                    if label == "USER":
+                        human_lines.add(n)
+                rows.append(f"L{n} {label}: {text}")
     rendered, _ = redact_secrets("\n".join(rows))
-    return rendered, session_id, n, None
+    return rendered, session_id, n, None, human_lines
+
+
+def _span(lines):
+    """'L120-L188' / 'L120' -> (120, 188), or None when unparseable."""
+    nums = [int(x) for x in re.findall(r"L?(\d+)", str(lines or ""))]
+    if not nums:
+        return None
+    return min(nums), max(nums)
+
+
+def check_decision(record, human_lines):
+    """A decision must cite a human line. Without one it becomes
+    AGENT_DECISION_KIND (still written, labelled honestly)."""
+    if record.get("kind") != "decision":
+        return record
+    span = _span(record.get("lines"))
+    if span and any(span[0] <= n <= span[1] for n in human_lines):
+        return record
+    return {**record, "kind": AGENT_DECISION_KIND}
 
 
 def scrub_names(text, names):
@@ -257,9 +308,10 @@ def _claude_json(system_prompt, user_prompt, stdin, model):
     return json.loads(m.group(0)) if m else {}
 
 
-def extract(chunk, model, max_records, deid=True, known=None, allow=()):
+def extract(chunk, model, max_records, deid=True, known=None, allow=(), human_lines=frozenset()):
     """known: this project's set of already-found names. It is read for the
-    scrub and updated in place with new finds. allow: names never scrubbed."""
+    scrub and updated in place with new finds. allow: names never scrubbed.
+    human_lines: transcript line numbers of human-authored text (check_decision)."""
     prompt = PROMPT_FILE.read_text().replace("{MAX_RECORDS}", str(max_records))
     records = _claude_json(prompt, "Extract records from the transcript excerpt on stdin.",
                            chunk, model).get("records") or []
@@ -285,6 +337,7 @@ def extract(chunk, model, max_records, deid=True, known=None, allow=()):
         r = strip_status({k: v for k, v in r.items() if k not in ("point_in_time", "names")})
         if r is None:
             continue
+        r = check_decision(r, human_lines)
         if deid:
             r["title"], r["details"] = deidentify(r["title"]), deidentify(r["details"])
             r["title"], r["details"] = scrub_names(r["title"], names), scrub_names(r["details"], names)
@@ -349,7 +402,9 @@ async def write_records(batch, dry_run):
                 if best >= DUPLICATE_RELEVANCE:
                     dupes += 1
                     continue
-                details = (f"{r['details']}\n\n---\nProvenance: transcript-extract · kind={r['kind']} · "
+                note = ("\n\nAgent's own choice: no human approval in the cited lines. "
+                        "Not an operator rule." if r["kind"] == AGENT_DECISION_KIND else "")
+                details = (f"{r['details']}{note}\n\n---\nProvenance: transcript-extract · kind={r['kind']} · "
                            f"cc_session={cc_sid} · lines {r.get('lines', '?')} · {path}")
                 res = json.loads(_text(await s.call_tool("memory_record_learning", {
                     "session_id": sid, "project": project, "title": r["title"], "details": details,
@@ -414,7 +469,7 @@ def main():
         if done >= args.limit:
             break
         start_line = int(state.get(str(path), 0))
-        text, cc_sid, total, skip = sanitize(path, start_line)
+        text, cc_sid, total, skip, human_lines = sanitize(path, start_line)
         if deid:
             text = deidentify(text)
         if skip == "transcript vanished":
@@ -426,7 +481,8 @@ def main():
         done += 1
         try:
             for chunk in chunks(text):
-                for r in extract(chunk, model, max_records, deid, known.setdefault(junto_project, set()), allow):
+                for r in extract(chunk, model, max_records, deid, known.setdefault(junto_project, set()), allow,
+                                   human_lines):
                     batch.append((junto_project, str(path), cc_sid, r))
             new_state[str(path)] = total
         except Exception as e:  # leave the watermark so the next run retries

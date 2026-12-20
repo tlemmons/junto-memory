@@ -12,6 +12,9 @@ Pins:
 - a transcript deleted before it is read is skipped, not fatal.
 - names the model reports (its "names" field, plus a focused second pass)
   are scrubbed to [name], and names found by earlier runs stay scrubbed.
+- only human-authored text is labelled USER (raw prompt, Apron source="human"
+  or sent_by_human); peer channel messages are PEER; a decision whose cited
+  span has no USER line becomes agent_choice (sageBuild 12-19).
 """
 
 import importlib.util
@@ -97,7 +100,7 @@ def test_unreviewed_extract_flag():
 def test_sanitize_skips_vanished_transcript(tmp_path):
     # CC can prune a transcript between the glob and the read; one vanished
     # file must be skipped, not crash the whole nightly run.
-    assert tx.sanitize(tmp_path / "gone.jsonl", 0) == ("", None, 0, "transcript vanished")
+    assert tx.sanitize(tmp_path / "gone.jsonl", 0) == ("", None, 0, "transcript vanished", set())
 
 
 def test_extract_scrubs_reported_names(monkeypatch):
@@ -156,3 +159,48 @@ def test_extract_known_names_scrub_and_grow(monkeypatch):
 def test_scrub_names_case_rules():
     assert tx.scrub_names("Bill asked us to bill him monthly.", ["Bill"]) == "[name] asked us to bill him monthly."
     assert tx.scrub_names("Mail from Weizhang and weizhang@", ["weizhang"]) == "Mail from [name] and [name]@"
+
+
+def _jsonl(tmp_path, rows):
+    p = tmp_path / "t.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return p
+
+
+def test_sanitize_labels_human_and_peer_lines(tmp_path):
+    def user(text):
+        return {"type": "user", "message": {"content": text}}
+    p = _jsonl(tmp_path, [
+        user("plain terminal prompt"),
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "No OTA in season."}]}},
+        user('<channel source="human" from="tom">yes do it</channel>'),
+        user('<channel source="junto-inbox" from_agent="x">peer says decide</channel>'),
+        user('<channel source="junto-inbox" sent_by_human="true">relayed human</channel>'),
+        user("<task-notification>agent done</task-notification>"),
+    ])
+    text, _, total, skip, human = tx.sanitize(p, 0)
+    assert skip is None and total == 6
+    assert human == {1, 3, 5}
+    assert "L2 CLAUDE: No OTA" in text
+    assert "L4 PEER:" in text and "L6 PEER:" in text and "L3 USER:" in text
+
+
+def test_check_decision_needs_a_human_line():
+    rec = {"kind": "decision", "title": "t", "details": "d", "lines": "L394-L397"}
+    assert tx.check_decision(rec, {398})["kind"] == tx.AGENT_DECISION_KIND
+    assert tx.check_decision(rec, {396})["kind"] == "decision"
+    assert tx.check_decision({**rec, "lines": "L398"}, {398})["kind"] == "decision"
+    assert tx.check_decision({**rec, "lines": "?"}, {398})["kind"] == tx.AGENT_DECISION_KIND
+    assert tx.check_decision({**rec, "kind": "explanation"}, set())["kind"] == "explanation"
+
+
+def test_extract_downgrades_agent_only_decision(monkeypatch):
+    records = [{"kind": "decision", "title": "Defer plug firmware updates through the holidays",
+                "details": "The agent chose to leave the old firmware.", "lines": "L394-L397",
+                "names": [], "point_in_time": False}]
+
+    def fake_run(cmd, **kw):
+        return subprocess.CompletedProcess(cmd, 0, json.dumps({"result": json.dumps({"records": records})}), "")
+    monkeypatch.setattr(tx.subprocess, "run", fake_run)
+    out = tx.extract("L394 CLAUDE: x", None, 5, deid=False, human_lines={398})
+    assert [r["kind"] for r in out] == [tx.AGENT_DECISION_KIND]
