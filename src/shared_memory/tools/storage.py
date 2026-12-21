@@ -701,7 +701,7 @@ async def memory_record_learning(
     # the claim gate ran above, the facet task reuses its cached claim.
     from shared_memory import facets as facets_mod
     if facets_mod.schedule_facet_extraction(
-        get_mongo(), collection, doc_id, title, details
+        get_mongo(), collection, doc_id, title, details, tags
     ):
         result["facets"] = "extraction scheduled"
     from shared_memory.context_stamp import stamp as _context_stamp

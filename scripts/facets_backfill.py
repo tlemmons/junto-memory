@@ -109,7 +109,7 @@ def _needs_facets(db, doc_id):
 
 
 async def _find_doc(chroma, doc_id, project=None):
-    """Locate (collection, title, details, status) for a doc id across
+    """Locate (collection, title, details, status, tags) for a doc id across
     collections."""
     for name in await _learning_collections(chroma, project):
         col = await chroma.get_collection(name)
@@ -122,7 +122,8 @@ async def _find_doc(chroma, doc_id, project=None):
                 return None
             title = meta.get("title", "")
             details = claim_gate._strip_title_header(doc, title)
-            return col, title, details, meta.get("status") or "active"
+            return (col, title, details, meta.get("status") or "active",
+                    meta.get("tags"))
     return None
 
 
@@ -131,8 +132,8 @@ async def _process_one(db, chroma, doc_id, project=None):
     if not found:
         print(f"  {doc_id}: NOT FOUND in any collection")
         return None
-    col, title, details, status = found
-    await facets._extract_and_store(db, col, doc_id, title, details)
+    col, title, details, status, tags = found
+    await facets._extract_and_store(db, col, doc_id, title, details, tags)
     row = db[facets.FACETS_COLLECTION].find_one({"_id": doc_id})
     if not row:
         print(f"  {doc_id}: extraction produced no row (see server-side rules)")
