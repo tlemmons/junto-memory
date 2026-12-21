@@ -25,7 +25,18 @@ Scratch venv (`/tmp/v2venv`, py3.12): the test suite can't even collect. `mcp.se
 | 10 | Deps | python:3.11-slim | 3.11+ required (OK). New deps: `opentelemetry-api`, `httpx2`; pydantic>=2.12 | S; rebuild + import smoke |
 
 ## Open questions (to answer before porting)
-1. Which protocol version do our clients negotiate: Claude Code, Apron (TS SDK 1.32.2), junto-inbox, grok? If any negotiate 2026-07-28 against a v2 server, item 4 must ship the `subscriptions/listen` path, or their inbox push goes silent. A 1.30 server negotiates them down today.
+1. ~~Which protocol version do our clients negotiate?~~ **Answered 2026-12-21:**
+
+   | Client | Version | Knows 2026-07-28? |
+   |---|---|---|
+   | Server (mcp 1.30.0) | supports 2024-11-05 … **2025-11-25** | no |
+   | Claude Code 2.1.281 | binary carries both eras (`"2026-07-28"` = "modern", `server/discover`) | **yes** |
+   | grok 1.0.106 | binary carries 2026-07-28 strings | **yes** (likely) |
+   | Apron (TS SDK 1.32.2) | LATEST_PROTOCOL_VERSION 2025-11-25 | no |
+   | junto-inbox plugin 0.0.31 (TS SDK 1.29.0) | 2025-11-25 | no |
+
+   Live: a 90s sniff of localhost:8080 saw only `mcp-protocol-version: 2025-11-25` (62 requests), so today every client lands on 2025-11-25.
+   **Consequence for item 4:** the push subscribers (Apron, junto-inbox) are 2025-era, so a v2 server must keep `resources/subscribe` via `add_request_handler`. `subscriptions/listen` is only needed if a 2026-capable client (Claude Code, grok) subscribes to inbox resources directly. That is unverified. Check it before porting; it is not a blocker. A v2 server would negotiate Claude Code and grok UP to 2026-07-28, which also changes their tool-call error/result handling (items 3, 8).
 2. Can the Extension API emit our three custom notification methods on both 2025-era and 2026-era sessions?
 3. Does every wrapper in the chain map onto middleware? In particular, `intent` pops `__intent_id` before argument validation, and `session_alias` renames args.
 
