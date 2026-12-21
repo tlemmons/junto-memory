@@ -294,6 +294,28 @@ def needs_extraction(db, doc_id: str) -> bool:
     return row.get("recipe_version") != FACETS_RECIPE_VERSION
 
 
+def _jsonable_row(row: Dict) -> Dict:
+    """Facet rows are written by more than this module (the librarian edits
+    them with mongosh). A BSON date in one (reviewed_at via a bare new Date(),
+    2026-12-21) made json.dumps fail in memory_query and get_by_id. Every
+    timestamp in the collection is an ISO string by convention, so render any
+    datetime in the same form (UTC, millisecond, Z) at read time."""
+    from datetime import datetime, timezone
+
+    def conv(v):
+        if isinstance(v, datetime):
+            if v.tzinfo is not None:
+                v = v.astimezone(timezone.utc).replace(tzinfo=None)
+            return v.strftime("%Y-%m-%dT%H:%M:%S.") + f"{v.microsecond // 1000:03d}Z"
+        if isinstance(v, dict):
+            return {k: conv(x) for k, x in v.items()}
+        if isinstance(v, list):
+            return [conv(x) for x in v]
+        return v
+
+    return conv(row)
+
+
 def get_facets_for_ids(db, doc_ids: List[str]) -> Dict[str, Dict]:
     """Batched read for the delivery-surface guarantee (spec §consumer):
     memory_query attaches facets INLINE to result rows — consumers must never
@@ -305,7 +327,7 @@ def get_facets_for_ids(db, doc_ids: List[str]) -> Dict[str, Dict]:
         out = {}
         for row in db[FACETS_COLLECTION].find({"_id": {"$in": doc_ids}}):
             doc_id = row.pop("_id")
-            out[doc_id] = row
+            out[doc_id] = _jsonable_row(row)
         return out
     except Exception as e:  # noqa: BLE001 - delivery is best-effort
         logger.warning("facets: batched read failed (%s)", e)

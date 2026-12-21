@@ -801,13 +801,15 @@ async def memory_get_by_id(
                 ids=[doc_id],
                 include=["metadatas", "documents"]
             )
-
-            if result["ids"]:
-                meta = result["metadatas"][0]
-                doc = result["documents"][0] if result["documents"] else ""
-                return await _found_response(col, doc_id, meta, doc)
         except Exception:
             continue
+        # Outside the try: a failure while BUILDING the response (e.g. an
+        # unserializable facet value, 2026-12-21) must surface as an error,
+        # not be swallowed into "Document not found".
+        if result["ids"]:
+            meta = result["metadatas"][0]
+            doc = result["documents"][0] if result["documents"] else ""
+            return await _found_response(col, doc_id, meta, doc)
 
     # ── Prefix resolution fallback (backlog_fa06355f851b) ──
     # Agents cite 12-char ID prefixes in messages/logs. On exact miss, scan
@@ -838,13 +840,13 @@ async def memory_get_by_id(
             fid, col = next(iter(matches.items()))
             try:
                 result = await col.get(ids=[fid], include=["metadatas", "documents"])
-                if result["ids"]:
-                    meta = result["metadatas"][0]
-                    doc = result["documents"][0] if result["documents"] else ""
-                    return await _found_response(col, fid, meta, doc,
-                                                 resolved_from=doc_id)
             except Exception:
-                pass
+                result = {"ids": []}
+            if result["ids"]:
+                meta = result["metadatas"][0]
+                doc = result["documents"][0] if result["documents"] else ""
+                return await _found_response(col, fid, meta, doc,
+                                             resolved_from=doc_id)
         elif len(matches) > 1:
             return json.dumps({
                 "found": False,

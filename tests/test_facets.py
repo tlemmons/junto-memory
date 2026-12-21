@@ -187,6 +187,28 @@ def test_get_facets_for_ids_batched_and_stripped():
     assert "_id" not in out["learning_a"]
 
 
+def test_get_facets_for_ids_renders_datetimes_as_iso_strings():
+    """2026-12-21: a BSON-date reviewed_at (librarian mongosh new Date())
+    broke json.dumps in memory_query and get_by_id."""
+    import datetime as _dt
+    import json as _json
+    db = _FakeMongo()
+    db[facets.FACETS_COLLECTION].update_one(
+        {"_id": "learning_d"},
+        {"$set": {"claim": "D",
+                  "reviewed_at": _dt.datetime(2026, 12, 21, 2, 53, 17, 591000),
+                  "nested": {"at": _dt.datetime(2026, 12, 21, 3, 0,
+                                                tzinfo=_dt.timezone.utc)},
+                  "trigger": [_dt.datetime(2026, 1, 2, 3, 4, 5)]}},
+        upsert=True,
+    )
+    out = facets.get_facets_for_ids(db, ["learning_d"])["learning_d"]
+    assert out["reviewed_at"] == "2026-12-21T02:53:17.591Z"
+    assert out["nested"]["at"] == "2026-12-21T03:00:00.000Z"
+    assert out["trigger"] == ["2026-01-02T03:04:05.000Z"]
+    _json.dumps(out)  # must not raise
+
+
 def test_get_facets_for_ids_failure_returns_empty():
     class _Broken:
         def __getitem__(self, name):
