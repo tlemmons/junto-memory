@@ -231,6 +231,48 @@ def is_park_summary(tags) -> bool:
         return False
 
 
+# A park summary whose body carries no claim of its own: only pointers to
+# the session's learnings ("learning_x (gloss), learning_y") or a "nothing
+# new" note. qwen fabricated claims for these from the generic title
+# ("The system learns from the model HAClaude.", librarian 2026-12-19,
+# backlog_71da3eeff444). The pointed-to learnings carry their own claims, and
+# with no facet row the reader is served the body itself, ids included, which
+# is the better representation. Applied ONLY behind is_park_summary (the tag
+# is exact; this body test is not, see that docstring). Measured 2026-12-21
+# over 625 park summaries: 280 match (221 pointers, 59 nothing-new); all 4
+# librarian-flagged rows match.
+_POINTER_ID = re.compile(
+    r"\b(?:learning|func|spec|backlog|msg|handoff|code_snippet|architecture|"
+    r"design|interface|runbook|plan)[_:][\w.:-]+|\b[0-9a-f]{16}\b",
+    re.IGNORECASE,
+)
+_PAREN_GLOSS = re.compile(r"\([^()]*\)")
+_NOTHING_NEW = re.compile(
+    r"^\W*(none|nothing|no\s+(new|non-obvious|nonobvious|learnings?|"
+    r"functions?|findings?))\b",
+    re.IGNORECASE,
+)
+_POINTER_LABELS = {"recorded", "learnings", "learning", "new", "see", "plus",
+                   "and", "also", "supersedes", "superseded", "this", "session"}
+NOTHING_NEW_MAX_CHARS = 200
+
+
+def content_free_park_body(details) -> str:
+    """Why a park-summary body has no claim of its own ("pointers" or
+    "nothing-new"), or "" when it has one. Callers gate on is_park_summary
+    first; on an ordinary learning this test has false positives."""
+    body = (details or "").strip()
+    no_ids = _POINTER_ID.sub(" ", body)
+    words = [w for w in re.findall(r"[A-Za-z][A-Za-z'-]+",
+                                   _PAREN_GLOSS.sub(" ", no_ids))
+             if w.lower() not in _POINTER_LABELS]
+    if len(words) < 3:
+        return "pointers"
+    if _NOTHING_NEW.match(body) and len(no_ids.strip()) < NOTHING_NEW_MAX_CHARS:
+        return "nothing-new"
+    return ""
+
+
 def _facets_task() -> str:
     """Router X-Infer-Task for facets calls; the nightly backfill sets
     JUNTO_FACETS_TASK=backfill (batch priority)."""
@@ -337,12 +379,20 @@ def get_facets_for_ids(db, doc_ids: List[str]) -> Dict[str, Dict]:
 # ── orchestrator ────────────────────────────────────────────────────────────
 
 async def _extract_and_store(db, collection, doc_id: str, title: str,
-                             details: str) -> None:
+                             details: str, tags=None) -> None:
     """The whole pipeline for one learning. Runs detached from the recording
     request — every failure logs and dies quietly here.
 
     `collection` is unused since the operation facet (and its Chroma mirror)
-    retired 2026-12-18; it stays in the signature so callers don't change."""
+    retired 2026-12-18; it stays in the signature so callers don't change.
+    `tags` (list or JSON string): a content-free park summary gets no facet
+    row and costs no model call (content_free_park_body)."""
+    if is_park_summary(tags):
+        why = content_free_park_body(details)
+        if why:
+            logger.info("facets: %s is a content-free park summary (%s) — no claim",
+                        doc_id, why)
+            return
     started = time.monotonic()
     calls = 0
     ok = False
@@ -402,7 +452,7 @@ def _log_cost(db, doc_id: str, calls: int, seconds: float, ok: bool) -> None:
 
 
 def schedule_facet_extraction(db, collection, doc_id: str, title: str,
-                              details: str) -> bool:
+                              details: str, tags=None) -> bool:
     """Fire-and-forget entry point called by memory_record_learning AFTER the
     write has landed. Returns True when a task was scheduled. Never raises —
     the write is the load-bearing operation."""
@@ -410,7 +460,7 @@ def schedule_facet_extraction(db, collection, doc_id: str, title: str,
         return False
     try:
         task = asyncio.create_task(
-            _extract_and_store(db, collection, doc_id, title, details),
+            _extract_and_store(db, collection, doc_id, title, details, tags),
             name=f"facets_{doc_id}",
         )
         _inflight.add(task)

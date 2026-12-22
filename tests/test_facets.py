@@ -216,3 +216,62 @@ def test_get_facets_for_ids_failure_returns_empty():
     assert facets.get_facets_for_ids(_Broken(), ["learning_a"]) == {}
     assert facets.get_facets_for_ids(None, ["learning_a"]) == {}
     assert facets.get_facets_for_ids(_FakeMongo(), []) == {}
+
+
+# ---------------------------------------------------------------------------
+# content-free park summaries get no claim (backlog_71da3eeff444)
+# ---------------------------------------------------------------------------
+
+# The four bodies the librarian flagged on 2026-12-19, verbatim.
+_FLAGGED_PARK_BODIES = [
+    "learning_0b9779e1d39d7a6a, learning_ee7f34d38edce9d8, learning_8cf375e0f2606b93",
+    "learning_4765b404efec4164 (boot-watch/parkAt reading), "
+    "learning_c30586b8e223e0d1 (apron Windows CI already red on main)",
+    "Nothing non-obvious this session.",
+    "No new non-obvious learnings: the missing grant matched the known shape in "
+    "learning_8a41c1e2f944455d. No functions written (one grant-matrix line).",
+]
+
+
+@pytest.mark.parametrize("body", _FLAGGED_PARK_BODIES)
+def test_flagged_park_bodies_are_content_free(body):
+    assert facets.content_free_park_body(body) in ("pointers", "nothing-new")
+
+
+@pytest.mark.parametrize("body", [
+    "Kit part ledger rows are always RefType 'ORDER' (learning_582ad9f7fa2614f3).",
+    "learning_0f427c695bc9b320: amount+date-window pairing must be 1:1 across items.",
+    "Pure briefing/triage session — no functions written, no non-obvious bugs or gotchas hit.",
+    "None new. " + "A real finding that runs long enough to be worth a claim. " * 5,
+])
+def test_park_bodies_with_content_keep_claim(body):
+    assert facets.content_free_park_body(body) == ""
+
+
+def test_content_free_park_summary_skips_model_and_row(monkeypatch, enabled):
+    db, chroma = _FakeMongo(), _FakeChroma()
+    calls = []
+
+    async def _no_chat(*a, **k):
+        calls.append(1)
+        return "fabricated"
+    monkeypatch.setattr(claim_gate, "_chat", _no_chat)
+    asyncio.run(facets._extract_and_store(
+        db, chroma, "1e72ef0917f52dbb", "Learning from HAClaude",
+        _FLAGGED_PARK_BODIES[0], '["park-summary", "HAClaude"]'))
+    assert calls == []
+    assert "1e72ef0917f52dbb" not in db[facets.FACETS_COLLECTION].rows
+    assert "facets_cost_log" not in db.collections or not db["facets_cost_log"].rows
+
+
+def test_untagged_pointer_body_still_extracts(monkeypatch, enabled):
+    """The body test alone is not trusted: without the park-summary tag an
+    id-only learning is extracted as before."""
+    db, chroma = _FakeMongo(), _FakeChroma()
+    monkeypatch.setattr(claim_gate, "_chat", _scripted_chat({
+        claim_gate.EXTRACT_SYSTEM: ["Claim."],
+        facets.SHELF_LIFE_SYSTEM: ["DURABLE"],
+    }))
+    asyncio.run(facets._extract_and_store(
+        db, chroma, "learning_y", "T", _FLAGGED_PARK_BODIES[0], ["ops"]))
+    assert db[facets.FACETS_COLLECTION].rows["learning_y"]["claim"] == "Claim."
