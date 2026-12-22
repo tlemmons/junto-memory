@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""junto-job: a run ledger for scheduled jobs (design:job-ledger-v0).
+
+  junto-job run <name> -- <cmd...>   run a job and append one ledger row
+  junto-job check [--dry-run]        report overdue / failed / unmanifested jobs
+  junto-job last [<name>]            print the newest row per job
+
+Ledger: append-only JSONL, one file per month, at $JUNTO_JOB_LEDGER_DIR
+(default ~/junto-logs/ledger/YYYY-MM.jsonl). Not in Mongo on purpose: it must
+work when the junto server is down.
+
+A job may print one line `LEDGER {json}` on stdout (the LAST such line wins).
+Keys merged into the row: checked, found, deliverable, note, outcome.
+
+`run` is fail-open: if the wrapper breaks, the job still runs and keeps its
+exit code; the wrapper's own errors go to stderr.
+"""
+import datetime as _dt
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+import uuid
+
+LEDGER_DIR = os.path.expanduser(os.environ.get("JUNTO_JOB_LEDGER_DIR", "~/junto-logs/ledger"))
+OUTCOMES = ("ok_found", "ok_empty", "ok", "skipped", "failed", "killed")
+MERGE_KEYS = ("checked", "found", "deliverable", "note")
+_CHILD_STARTED = False  # fail-open must never run the job twice
+
+
+def _now():
+    return _dt.datetime.now(_dt.timezone.utc)
+
+
+def _iso(t):
+    return t.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _parse_iso(s):
+    return _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def _warn(msg):
+    try:
+        sys.stderr.write(f"junto-job: {msg}\n")
+        sys.stderr.flush()
+    except Exception:
+        pass
+
+
+def append_row(row):
+    os.makedirs(LEDGER_DIR, exist_ok=True)
+    path = os.path.join(LEDGER_DIR, _now().strftime("%Y-%m") + ".jsonl")
+    data = (json.dumps(row, separators=(",", ":"), default=str) + "\n").encode()
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, data)  # one write per row: O_APPEND keeps rows whole
+    finally:
+        os.close(fd)
+
+
+def decide_outcome(exit_code, killed, ledger):
+    if killed:
+        return "killed"
+    if exit_code != 0:
+        return "failed"
+    want = ledger.get("outcome")
+    if want in OUTCOMES:
+        return want
+    if not ledger:
+        return "ok"  # proves it ran; nothing about what it delivered
+    if "deliverable" in ledger and not ledger["deliverable"]:
+        return "failed"  # exit 0 but the job could not read its output back
+    found = ledger.get("found")
+    if found in (None, "", 0, [], {}, False):
+        return "ok_empty"
+    return "ok_found"
+
+
+# ---------------------------------------------------------------- run
+
+def cmd_run(name, argv):
+    if not argv:
+        _warn("run: no command given")
+        return 2
+    start = _now()
+    t0 = time.monotonic()
+    global _CHILD_STARTED
+    try:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL)
+        _CHILD_STARTED = True
+    except OSError as e:
+        _warn(f"run {name}: cannot start {argv[0]}: {e}")
+        try:
+            append_row({"job": name, "host": socket.gethostname(), "run_id": uuid.uuid4().hex[:12],
+                        "start": _iso(start), "end": _iso(_now()), "duration_s": 0.0, "exit": 127,
+                        "outcome": "failed", "note": f"cannot start: {e}"})
+        except Exception as e2:
+            _warn(f"ledger write failed: {e2}")
+        return 127
+
+    def _forward(sig, _frame):
+        try:
+            proc.send_signal(sig)
+        except Exception:
+            pass
+
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        try:
+            signal.signal(s, _forward)
+        except Exception:
+            pass
+
+    ledger = {}
+    out = sys.stdout.buffer
+    for raw in proc.stdout:
+        try:
+            out.write(raw)
+            out.flush()
+        except Exception:
+            pass
+        if raw.startswith(b"LEDGER "):
+            try:
+                obj = json.loads(raw[7:].decode("utf-8", "replace"))
+                if isinstance(obj, dict):
+                    ledger = obj
+            except ValueError as e:
+                _warn(f"bad LEDGER line ignored: {e}")
+    rc = proc.wait()
+    killed = rc < 0
+    try:
+        row = {"job": name, "host": socket.gethostname(), "run_id": uuid.uuid4().hex[:12],
+               "start": _iso(start), "end": _iso(_now()),
+               "duration_s": round(time.monotonic() - t0, 2), "exit": rc,
+               "outcome": decide_outcome(rc, killed, ledger)}
+        for k in MERGE_KEYS:
+            if k in ledger:
+                row[k] = ledger[k]
+        if killed:
+            row["note"] = (row.get("note") or "") + f" signal {-rc}".strip()
+        append_row(row)
+    except Exception as e:
+        _warn(f"ledger write failed for {name}: {e}")
+    return 128 - rc if killed else rc
+
+
+# ---------------------------------------------------------------- read
+
+def read_rows(months=2):
+    rows = []
+    t = _now().replace(day=1)
+    names = []
+    for _ in range(months):
+        names.append(t.strftime("%Y-%m") + ".jsonl")
+        t = (t - _dt.timedelta(days=1)).replace(day=1)
+    for fn in reversed(names):
+        path = os.path.join(LEDGER_DIR, fn)
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    return rows
+
+
+def last_by_job(rows):
+    last = {}
+    for r in rows:
+        if "job" in r and "end" in r:
+            last[r["job"]] = r  # files and lines are in time order
+    return last
+
+
+def cmd_last(name=None):
+    last = last_by_job(read_rows())
+    for job in sorted(last):
+        if name and job != name:
+            continue
+        print(json.dumps(last[job]))
+    return 0
+
+
+# ---------------------------------------------------------------- check
+
+def parse_gap(s):
+    s = str(s).strip()
+    unit = s[-1]
+    mult = {"s": 1, "m": 60, "h": 3600, "d": 86400}.get(unit)
+    if mult is None:
+        return int(s)
+    return int(float(s[:-1]) * mult)
+
+
+def load_manifest(path):
+    import yaml  # only the checker needs PyYAML
+    with open(path, encoding="utf-8") as f:
+        m = yaml.safe_load(f) or {}
+    return m.get("jobs") or [], m.get("ignore") or []
+
+
+def scheduled_entries():
+    """(kind, text) for every crontab line and user timer on this host."""
+    out = []
+    try:
+        ct = subprocess.run(["crontab", "-l"], capture_output=True, text=True, timeout=10).stdout
+        for line in ct.splitlines():
+            line = line.strip()
+            if line and not line.startswith("#") and "=" not in line.split()[0]:
+                out.append(("cron", line))
+    except Exception as e:
+        _warn(f"crontab read failed: {e}")
+    try:
+        env = dict(os.environ)
+        env.setdefault("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")  # cron has no user bus env
+        lt = subprocess.run(["systemctl", "--user", "list-timers", "--all", "--no-legend", "--plain"],
+                            capture_output=True, text=True, timeout=10, env=env, check=True).stdout
+        for line in lt.splitlines():
+            for tok in line.split():
+                if tok.endswith(".timer"):
+                    out.append(("timer", tok))
+                    break
+    except Exception as e:
+        _warn(f"timer read failed: {e}")
+    return out
+
+
+def find_problems(jobs, ignore, rows, entries, now=None):
+    now = now or _now()
+    last = last_by_job(rows)
+    first_seen = min((_parse_iso(r["start"]) for r in rows if "start" in r), default=now)
+    problems = []
+    for j in jobs:
+        name = j["name"]
+        gap = parse_gap(j.get("max_gap", "26h"))
+        r = last.get(name)
+        if r is None:
+            if (now - first_seen).total_seconds() > gap:
+                problems.append(("overdue", name, f"no ledger rows (max_gap {j.get('max_gap')})"))
+            continue
+        age = (now - _parse_iso(r["end"])).total_seconds()
+        if age > gap:
+            problems.append(("overdue", name, f"last run {int(age // 3600)}h{int(age % 3600 // 60)}m ago "
+                                               f"(max_gap {j.get('max_gap')})"))
+        if r.get("outcome") in ("failed", "killed"):
+            problems.append(("failed", name, f"last run {r['outcome']} exit={r.get('exit')} at {r['end']}"
+                                             + (f": {r['note']}" if r.get("note") else "")))
+        elif j.get("deliverable") == "required" and r.get("outcome") == "ok":
+            problems.append(("no_deliverable", name, "last run exited 0 without a LEDGER deliverable"))
+    known = [f"junto-job run {j['name']} " for j in jobs]
+    for kind, text in entries:
+        if kind == "cron" and any(k in text + " " for k in known):
+            continue
+        if any(i.get("match") and i["match"] in text for i in ignore):
+            continue
+        if kind == "timer" and any(j.get("timer") == text for j in jobs):
+            continue
+        problems.append(("unmanifested", kind, text[:160]))
+    return problems
+
+
+def post_ha(webhook, title, message):
+    import urllib.request
+    payload = json.dumps({"title": title, "message": message, "level": "warn",
+                          "tag": "junto-job-ledger", "icon": "mdi:calendar-clock"}).encode()
+    req = urllib.request.Request(webhook, data=payload, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=10) as resp:
+        return 200 <= resp.status < 300
+
+
+def read_config(path):
+    cfg = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    cfg[k.strip()] = v.strip().strip('"').strip("'")
+    return cfg
+
+
+def cmd_check(dry_run=False):
+    here = os.path.dirname(os.path.realpath(__file__))
+    cfg = read_config(os.path.expanduser(os.environ.get("JUNTO_JOB_CONFIG", "~/.config/junto-job/config")))
+    manifest = os.path.expanduser(os.environ.get("JUNTO_JOB_MANIFEST") or cfg.get("MANIFEST")
+                                  or os.path.join(here, "jobs.yaml"))
+    try:
+        jobs, ignore = load_manifest(manifest)
+        problems = find_problems(jobs, ignore, read_rows(), scheduled_entries())
+    except Exception as e:  # a broken checker must still reach HA
+        jobs, problems = [], [("checker_error", "junto-job", f"{manifest}: {type(e).__name__}: {e}")]
+    lines = [f"{k} {n}: {d}" for k, n, d in problems]
+    for line in lines:
+        print(line)
+    # Signature = what is wrong, not how long: overdue ages change every hour.
+    sig = "ok" if not problems else "|".join(sorted(
+        f"{k}:{n}" + (f":{d[:60]}" if k == "unmanifested" else "") for k, n, d in problems))
+
+    state_path = os.path.expanduser("~/.local/state/junto-job/state.json")
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    try:
+        with open(state_path) as f:
+            state = json.load(f)
+    except (OSError, ValueError):
+        state = {"sig": "ok", "posted_at": 0, "posted": False}
+    now = time.time()
+    remind = int(cfg.get("REMIND_SECONDS", 43200))
+    post = None
+    if sig == "ok":
+        if state.get("sig") != "ok" and state.get("posted"):
+            post = ("sage scheduled jobs recovered", "All manifest jobs ran on time and none failed.")
+    elif sig != state.get("sig") or now - state.get("posted_at", 0) >= remind:
+        post = (f"sage scheduled jobs: {len(problems)} problem(s)",
+                "; ".join(lines)[:900] + ". Check: junto-job last; ledger ~/junto-logs/ledger/.")
+    new_state = dict(state)
+    ok = True
+    if post:
+        webhook = cfg.get("HA_WEBHOOK", "")
+        if dry_run:
+            print(f"DRY_RUN would post: {post[0]} | {post[1]}")
+            ok = True
+        elif not webhook:
+            _warn("no HA_WEBHOOK configured")
+            ok = False
+        else:
+            try:
+                ok = post_ha(webhook, *post)
+            except Exception as e:
+                _warn(f"HA post failed: {e}")
+                ok = False
+        if ok:
+            new_state = {"sig": sig, "posted_at": now, "posted": sig != "ok"}
+        # failed POST: keep the old state so the next tick retries
+    elif sig != state.get("sig"):
+        new_state = {"sig": sig, "posted_at": state.get("posted_at", 0), "posted": False}
+    if not dry_run:
+        with open(state_path, "w") as f:
+            json.dump(new_state, f)
+    found = len(problems)
+    print("LEDGER " + json.dumps({"checked": len(jobs), "found": found,
+                                  "deliverable": ok,
+                                  "note": sig[:200]}))
+    return 0
+
+
+def main(argv):
+    if len(argv) >= 2 and argv[0] == "run":
+        name = argv[1]
+        rest = argv[2:]
+        if rest and rest[0] == "--":
+            rest = rest[1:]
+        return cmd_run(name, rest)
+    if argv and argv[0] == "check":
+        return cmd_check(dry_run="--dry-run" in argv)
+    if argv and argv[0] == "last":
+        return cmd_last(argv[1] if len(argv) > 1 else None)
+    sys.stderr.write(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except SystemExit:
+        raise
+    except Exception as e:  # fail open for `run`: still execute the job
+        _warn(f"internal error: {e}")
+        a = sys.argv[1:]
+        if len(a) >= 2 and a[0] == "run" and not _CHILD_STARTED:
+            rest = a[2:]
+            if rest and rest[0] == "--":
+                rest = rest[1:]
+            if rest:
+                os.execvp(rest[0], rest)
+        sys.exit(1)

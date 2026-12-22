@@ -1,0 +1,31 @@
+# Job manifest for sage (design:job-ledger-v0).
+# jobs:   what should run. A crontab line counts as this job when it contains
+#         "junto-job run <name> ". max_gap: alert when the last row is older.
+#         deliverable: required -> a run that exits 0 without a LEDGER line
+#         carrying "deliverable" is flagged (no_deliverable).
+# ignore: scheduled things on this host that are not ours. Listed so the
+#         checker does not flag them as unmanifested. match = substring of the
+#         crontab line or the timer unit name.
+
+jobs:
+  - {name: backup-chroma,      owner: memory@junto, schedule: "0 3 * * *",   max_gap: 26h, deliverable: required}
+  - {name: backup-mongo,       owner: memory@junto, schedule: "15 3 * * *",  max_gap: 26h, deliverable: required}
+  - {name: sync-to-storm,      owner: memory@junto, schedule: "0 4 * * *",   max_gap: 26h, deliverable: required}
+  - {name: facets-backfill,    owner: memory@junto, schedule: "37 2 * * *",  max_gap: 26h}
+  - {name: librarian,          owner: memory@junto, schedule: "52 2 * * *",  max_gap: 26h}
+  - {name: transcript-extract, owner: memory@junto, schedule: "10 3 * * *",  max_gap: 26h}
+  - {name: memento-metrics,    owner: memory@junto, schedule: "30 3 * * *",  max_gap: 26h}
+  - {name: notify-runner,      owner: memory@junto, schedule: "* * * * *",   max_gap: 10m}
+  - {name: job-ledger-check,   owner: memory@junto, schedule: "7 * * * *",   max_gap: 2h}
+
+ignore:
+  - {match: sageAssistant/scripts/auto_monitor.sh,       owner: sageAssistant}
+  - {match: sageAssistant/scripts/generate_dashboard.sh, owner: sageAssistant}
+  - {match: nimbus/techSupport/tools/backup-support.sh,  owner: nimbus}
+  - {match: nimbus/techSupport,                          owner: nimbus (gmail-crm-capture)}
+  - {match: sage-diskwatch.timer,       owner: sageMachine}
+  - {match: sage-gpuwatch.timer,        owner: sageMachine}
+  - {match: sage-unitwatch.timer,       owner: sageMachine}
+  - {match: sage-backupwatch.timer,     owner: sageMachine}
+  - {match: sage-context-report.timer,  owner: sageMachine}
+  - {match: launchpadlib-cache-clean.timer, owner: system}
