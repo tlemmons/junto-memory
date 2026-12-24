@@ -12,6 +12,7 @@ jobs:
   - {name: backup-mongo,       owner: memory@junto, schedule: "15 3 * * *",  max_gap: 26h, deliverable: required}
   - {name: sync-to-storm,      owner: memory@junto, schedule: "0 4 * * *",   max_gap: 26h, deliverable: required}
   - {name: facets-backfill,    owner: memory@junto, schedule: "37 2 * * *",  max_gap: 26h}
+  - {name: fact-loss-report,   owner: memory@junto, schedule: "41 2 * * *",  max_gap: 26h, deliverable: required}
   - {name: librarian,          owner: memory@junto, schedule: "52 2 * * *",  max_gap: 26h}
   - {name: transcript-extract, owner: memory@junto, schedule: "10 3 * * *",  max_gap: 26h}
   - {name: memento-metrics,    owner: memory@junto, schedule: "30 3 * * *",  max_gap: 26h}
