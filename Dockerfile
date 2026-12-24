@@ -6,8 +6,10 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends curl freetds-dev && rm -rf /var/lib/apt/lists/*
 
 # Install dependencies first for better caching
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+# requirements.lock is generated from requirements.txt by scripts/refresh_lock.sh.
+# --require-hashes refuses any file that is not the exact one we locked.
+COPY requirements.lock .
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 
 # Copy application code
 COPY src/ src/

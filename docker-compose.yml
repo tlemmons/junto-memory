@@ -46,8 +46,8 @@ services:
     restart: unless-stopped
 
   mongodb:
-    # Pinned version for the same reason as chromadb above.
-    image: mongo:7.0
+    # Pinned by digest for the same reason as chromadb above.
+    image: mongo:7.0@sha256:542095b9517562dbbd4dd061a19459168237eb5f26841ac0e56c89ebb2eb4173
     container_name: mcp-mongodb
     # Single-node replica set so we get multi-document transactions and
     # change streams (needed for Phase 1 op-log atomicity). The replica

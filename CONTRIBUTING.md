@@ -19,6 +19,8 @@ PYTHONPATH=src python -m pytest tests -q
 
 CI runs the same lint and tests, plus a Docker build.
 
+Dependencies: the image installs `requirements.lock`, not `requirements.txt`. After changing `requirements.txt` or `pyproject.toml`, run `scripts/refresh_lock.sh` and commit both lock files.
+
 ## Reviews
 
 Adapted from [orbit-spec](https://github.com/las-sal/orbit-spec) by Sal, which measured these on its own history.
