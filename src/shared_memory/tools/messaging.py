@@ -9,8 +9,9 @@ from datetime import timedelta
 from typing import Any, Dict, List, Optional, Set
 
 from mcp.server.fastmcp import Context
+from mcp.shared.exceptions import McpError
 from mcp.shared.message import SessionMessage
-from mcp.types import JSONRPCMessage, JSONRPCNotification
+from mcp.types import ErrorData, JSONRPCMessage, JSONRPCNotification
 from pydantic import AnyUrl
 from pymongo import ReturnDocument
 
@@ -2690,6 +2691,16 @@ async def _notify_inbox(project: str, agent: str, packet: Dict[str, Any] = None)
 # ServerSession that issued the SubscribeRequest — that's the one we need to
 # notify on future updates.
 
+def _subscribe_error(message: str) -> McpError:
+    """Error whose text reaches the subscribing client.
+
+    SDK 1.x releases after 1.30.0 replace the text of any other exception type
+    with "Internal server error" (python-sdk #4187). code=0 is what the SDK
+    assigned to our plain exceptions up to 1.30.0, so the wire shape is unchanged.
+    """
+    return McpError(ErrorData(code=0, message=message))
+
+
 @mcp._mcp_server.subscribe_resource()
 async def _on_subscribe(uri: AnyUrl) -> None:
     uri_str = str(uri)
@@ -2699,7 +2710,7 @@ async def _on_subscribe(uri: AnyUrl) -> None:
         return
     project, agent = _parse_inbox_uri(uri_str)
     if not project or not agent:
-        raise ValueError(f"malformed inbox URI: {uri_str}")
+        raise _subscribe_error(f"malformed inbox URI: {uri_str}")
 
     ok, reason = _check_inbox_authz(project, agent)
     if not ok:
@@ -2714,7 +2725,7 @@ async def _on_subscribe(uri: AnyUrl) -> None:
         )
         # Surface a real error so the client doesn't think they subscribed.
         log.warning("inbox: subscribe denied for %s — %s", uri_str, reason)
-        raise PermissionError(f"subscribe denied: {reason}")
+        raise _subscribe_error(f"subscribe denied: {reason}")
 
     try:
         session = mcp._mcp_server.request_context.session
