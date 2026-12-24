@@ -54,7 +54,7 @@ services:
     # Mongo-backed op-log transactions (§4.3.b). Each peer generates its own
     # keyfile (mode 400, owned by UID 999); sharing the primary's keyfile is
     # not required — replica-set auth is local to each Mongo instance.
-    image: mongo:7.0
+    image: mongo:7.0@sha256:542095b9517562dbbd4dd061a19459168237eb5f26841ac0e56c89ebb2eb4173
     container_name: junto-peer-mongodb
     command:
       - "mongod"
