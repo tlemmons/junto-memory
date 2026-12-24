@@ -75,3 +75,12 @@ if [ "$COUNT" -gt "$KEEP_BACKUPS" ]; then
 fi
 
 echo "Total backups: $(ls -1 "$BACKUP_DIR"/chroma-backup-*.tar.gz 2>/dev/null | wc -l)"
+
+# Run-ledger line (design:job-ledger-v0): read the output back. junto-job
+# merges this into the run's ledger row; without the wrapper it is just a log line.
+BYTES=$(stat -c %s "$BACKUP_FILE" 2>/dev/null || echo 0)
+if [ "$BYTES" -gt 1048576 ]; then
+    echo "LEDGER {\"checked\":\"$BACKUP_FILE\",\"found\":$BYTES,\"deliverable\":\"$(basename "$BACKUP_FILE") ${BYTES}B\"}"
+else
+    echo "LEDGER {\"checked\":\"$BACKUP_FILE\",\"found\":$BYTES,\"deliverable\":false,\"note\":\"backup file missing or under 1MB\"}"
+fi
