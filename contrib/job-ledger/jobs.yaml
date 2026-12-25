@@ -28,5 +28,6 @@ ignore:
   - {match: sage-gpuwatch.timer,        owner: sageMachine}
   - {match: sage-unitwatch.timer,       owner: sageMachine}
   - {match: sage-backupwatch.timer,     owner: sageMachine}
+  - {match: sage-restic.timer,       owner: sageMachine}
   - {match: sage-context-report.timer,  owner: sageMachine}
   - {match: launchpadlib-cache-clean.timer, owner: system}
