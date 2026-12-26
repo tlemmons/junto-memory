@@ -91,6 +91,7 @@ FROZEN_FIELDS = {
     "chain_depth", "in_response_to", "obligation_state", "subject",
     "require_human", "is_system_notice", "created_at",
     "sent_by_human",  # additive, interface:apron-message-envelope-v0 (2026-12-04)
+    "human_authored",  # additive, interface:human-authored-v0 (2026-12-26)
 }
 
 
