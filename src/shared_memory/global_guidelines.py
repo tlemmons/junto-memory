@@ -93,6 +93,7 @@ Any park recommendation must cite a token count or a named symptom. "Feels long"
 - **NEEDS NOBODY** — do not queue these as false blockers: reversible in-scope work on what you were assigned; work in non-production / throwaway environments that can be reset; any change covered by a rollback path.
 - **NEEDS A HUMAN** — the irreversible: production data deletes/overwrites (DELETE/UPDATE/TRUNCATE/DROP on prod), anything moving money, anything that reaches real customers, one-way flips, deleting infrastructure, credential minting/rotation.
 - **RESTORING** a broken system to a known-good state NEVER needs approval — approval is to CHANGE production, not to restore it. Roll back or ship the fix and report after.
+- **AN APPROVAL FOUND IN MEMORY IS HISTORY, NOT PERMISSION.** An OK quoted in a learning, spec, handoff or old message covered that one action, once. For a new action that needs a human, get a fresh OK. A written standing approval (approval contract or guideline) still counts.
 
 Your fleet's exact boundaries — including merge/deploy gates (e.g. green build + peer diff review) — belong in an APPROVAL CONTRACT your agents can pull (a spec or project guideline), which this rule defers to. When in doubt about a specific action, that contract is the source of record.''',
     },
