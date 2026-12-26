@@ -9,6 +9,7 @@ from mcp.server.fastmcp import Context
 from shared_memory import claim_gate
 from shared_memory import roles as roles_mod
 from shared_memory.app import mcp
+from shared_memory.auth import recovered_project_error
 from shared_memory.clients import get_chroma, get_mongo
 from shared_memory.config import MAX_CONTENT_SIZE, MEMORY_TYPES
 from shared_memory.helpers import (
@@ -170,6 +171,9 @@ async def memory_store(
     # and re-route swallowed params before content is used for dedup/doc_id/op-log.
     from shared_memory.write_lint import recover_envelope_leak
     content, project, _lint_notes = recover_envelope_leak(content, "content", project)
+    _denied = recovered_project_error(active_sessions[session_id], project)
+    if _denied:
+        return _denied
     # Secret redaction (Memento #3, interface:secret-redaction-v0) runs before
     # dedup/doc_id/op-log so no copy of the credential is derived anywhere.
     from shared_memory.redact import redact_fields
@@ -514,6 +518,9 @@ async def memory_record_learning(
     # flagged in the response. The helper never raises.
     from shared_memory.write_lint import recover_envelope_leak
     details, project, _lint_notes = recover_envelope_leak(details, "details", project)
+    _denied = recovered_project_error(active_sessions[session_id], project)
+    if _denied:
+        return _denied
     from shared_memory.redact import redact_fields
     (title, details), _redacted = redact_fields(
         title, details, tool="memory_record_learning", session_id=session_id, fields=["title", "details"])

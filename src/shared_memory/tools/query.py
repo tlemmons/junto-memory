@@ -33,6 +33,7 @@ from shared_memory.helpers import (
     utc_now,
     utc_now_iso,
 )
+from shared_memory.spec_history import legacy_hidden
 from shared_memory.state import active_sessions, active_signals
 from shared_memory.versioning import version_labels
 
@@ -208,6 +209,14 @@ async def memory_query(
         _conds.append({"scope_key": {"$in": _scope_keys}})
         _scoped_where = {"$and": _conds} if len(_conds) > 1 else _conds[0]
 
+    # Pre-R8 spec history rows (the only specs in shared_context) have no
+    # project. Filter them in the query, not after it: only 2 rows are kept
+    # per shared collection, and hidden ones would push out real results.
+    _context_where = None
+    if scoped_projects(_sinfo) is not None:
+        _conds = [{k: v} for k, v in where_filter.items()] + [{"type": {"$ne": "spec"}}]
+        _context_where = {"$and": _conds} if len(_conds) > 1 else _conds[0]
+
     # Search project collection if specified
     if project:
         try:
@@ -341,7 +350,8 @@ async def memory_query(
                 # Max 2 from each shared collection
                 shared_results, _chunked = await _vscan(
                     shared, rerank.POOL_SHARED if _rr else min(2, limit),
-                    _scoped_where if _is_scoped else None)
+                    _scoped_where if _is_scoped
+                    else _context_where if shared_name == "context" else None)
                 _shared_min = (_chunk_min + 0.1) if _chunked else shared_threshold
 
                 if shared_results["documents"] and shared_results["documents"][0]:
@@ -366,6 +376,8 @@ async def memory_query(
                                 continue
 
                         doc_id = shared_results["ids"][0][i] if shared_results["ids"] else None
+                        if legacy_hidden(_sinfo, doc_id):
+                            continue
 
                         staleness = format_staleness_warning(meta)
 
@@ -689,6 +701,9 @@ async def memory_get_by_id(
                     and collection_allowed(_sess_info, col.name)):
                 collections_to_search.append(col)
 
+    # Pre-R8 spec history rows have no project; a scoped key can't have them.
+    _hist_sess = active_sessions.get(session_id)
+
     async def _found_response(col, found_id: str, meta: dict, doc: str,
                               resolved_from: str = None) -> str:
         # Update access tracking
@@ -806,7 +821,7 @@ async def memory_get_by_id(
         # Outside the try: a failure while BUILDING the response (e.g. an
         # unserializable facet value, 2026-12-21) must surface as an error,
         # not be swallowed into "Document not found".
-        if result["ids"]:
+        if result["ids"] and not legacy_hidden(_hist_sess, doc_id):
             meta = result["metadatas"][0]
             doc = result["documents"][0] if result["documents"] else ""
             return await _found_response(col, doc_id, meta, doc)
@@ -824,7 +839,7 @@ async def memory_get_by_id(
             try:
                 res = await col.get(include=[])
                 for fid in res["ids"]:
-                    if fid in matches:
+                    if fid in matches or legacy_hidden(_hist_sess, fid):
                         continue
                     if "_" in doc_id:
                         matched = fid.startswith(doc_id)

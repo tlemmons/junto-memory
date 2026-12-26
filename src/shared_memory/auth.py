@@ -334,6 +334,8 @@ def collection_allowed(session_info: Optional[Dict], collection_name: str) -> bo
     from shared_memory.config import PROJECT_PREFIX
     if collection_name.startswith(PROJECT_PREFIX):
         return project_allowed(session_info, collection_name[len(PROJECT_PREFIX):])
+    if collection_name == "spec_history":  # rows of every project (spec_history.py)
+        return scoped_projects(session_info) is None
     return True
 
 
@@ -343,6 +345,18 @@ def tenant_isolation_error(session_info: Optional[Dict], project: str) -> str:
         f"ERROR: Tenant isolation: your API key does not have access to project '{project}'. "
         f"Allowed projects: {scoped_projects(session_info) or []}"
     )
+
+
+def recovered_project_error(session_info: Optional[Dict], project: Optional[str]) -> Optional[str]:
+    """Re-check the project after write_lint.recover_envelope_leak (R9).
+
+    The recovery can take `project` out of the body, after the MCP wrapper and
+    require_auth already ran without one. Every writer that calls it must
+    return this error before touching a collection.
+    """
+    if project_allowed(session_info, project):
+        return None
+    return tenant_isolation_error(session_info, project)
 
 
 def require_auth(session_info: Dict, permission: str, project: str = None) -> Optional[str]:

@@ -513,10 +513,17 @@ async def memory_start_session(
     try:
         db_for_alias = get_mongo()
         if db_for_alias is not None:
+            from shared_memory.auth import check_project_access
             from shared_memory.tools.rename import resolve_agent_alias
             redirect = resolve_agent_alias(db_for_alias, normalized_project, claude_instance)
             if redirect:
                 new_proj, new_agent, alias_doc = redirect
+                # The key was checked against the requested project, not this one.
+                if not check_project_access(_auth_projects, new_proj):
+                    return json.dumps({"error": (
+                        f"Tenant isolation: '{claude_instance}@{normalized_project}' was renamed to "
+                        f"'{new_agent}@{new_proj}', and your API key does not have access to project "
+                        f"'{new_proj}'.")})
                 _rename_redirect_warning = (
                     f"Rename alias active: '{claude_instance}@{normalized_project}' "
                     f"redirected to '{new_agent}@{new_proj}'. "

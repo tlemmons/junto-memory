@@ -55,6 +55,28 @@ def _denied_project(session_info, args) -> str | None:
     return None
 
 
+def _legacy_history_id(args) -> str | None:
+    """First id-shaped argument (nested ones too) naming a pre-R8 spec history row.
+
+    Those rows sit in shared_context with no project (spec_history.py), and
+    many tools look up any id in the shared collections. Refusing the id here
+    covers all of them, including tools added later.
+    """
+    from shared_memory.spec_history import LEGACY_PREFIX
+
+    def walk(value, is_id):
+        if isinstance(value, str):
+            return value if is_id and value.strip().startswith(LEGACY_PREFIX) else None
+        if isinstance(value, dict):
+            pairs = [(v, str(k) == "ids" or str(k).endswith(("id", "_ids"))) for k, v in value.items()]
+        elif isinstance(value, list):
+            pairs = [(v, is_id) for v in value]
+        else:
+            return None
+        return next((hit for v, i in pairs if (hit := walk(v, i))), None)
+    return walk(args, False)
+
+
 def _rejection(text: str):
     return _mcp_types.ServerResult(_mcp_types.CallToolResult(
         content=[_mcp_types.TextContent(type="text", text=text)],
@@ -80,6 +102,9 @@ def build_call_tool_handler_with_project_scope(orig_handler):
                 denied = _denied_project(session_info, args)
                 if denied is not None:
                     return _rejection(tenant_isolation_error(session_info, denied))
+                hidden = _legacy_history_id(args)
+                if hidden is not None:
+                    return _rejection(f"ERROR: Document not found: {hidden}")
         return await orig_handler(req)
 
     return wrapped

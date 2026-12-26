@@ -7,7 +7,7 @@ from mcp.server.fastmcp import Context
 
 from shared_memory import roles as roles_mod
 from shared_memory.app import mcp
-from shared_memory.auth import collection_allowed
+from shared_memory.auth import collection_allowed, scoped_projects
 from shared_memory.clients import get_chroma
 from shared_memory.config import PROJECT_PREFIX, SHARED_PREFIX
 from shared_memory.helpers import format_age, format_staleness_warning, parse_timestamp, require_session
@@ -64,6 +64,10 @@ async def memory_search_global(
                     continue
                 _where = {"$and": [{k: v} for k, v in where_filter.items()]
                           + [{"scope_key": {"$in": _scope_keys}}]}
+            elif col.name == "shared_context" and scoped_projects(_me) is not None:
+                # pre-R8 spec history rows are the only specs in here
+                _where = {"$and": [{k: v} for k, v in where_filter.items()]
+                          + [{"type": {"$ne": "spec"}}]}
             try:
                 results = await col.query(
                     query_texts=[query],
