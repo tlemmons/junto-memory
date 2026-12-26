@@ -565,8 +565,9 @@ async def memory_get_spec(
         old = None
         legacy = False
         try:
-            old = await spec_history.get_version(
-                chroma, sess_info, history_projects, name, version)
+            if not is_current:
+                old = await spec_history.get_version(
+                    chroma, sess_info, history_projects, name, version)
             if old is None and not is_current:
                 old = await spec_history.get_legacy_version(
                     await get_shared_collection(chroma, "context"), sess_info, name, version)

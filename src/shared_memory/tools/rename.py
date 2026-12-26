@@ -309,6 +309,18 @@ async def _update_metadata_field(collection, where: Dict, field: str, new_value:
         return 0
 
 
+async def _move_spec_history(chroma, results: Dict, from_project: str, to_project: str,
+                             from_name: str, to_name: str) -> None:
+    """Archived versions follow a moved spec. A failure is reported, not hidden:
+    the spec itself has already moved and a retry says already_renamed."""
+    try:
+        n = await move_history(chroma, from_project, to_project, from_name, to_name)
+        results["spec_versions_moved"] = results.get("spec_versions_moved", 0) + n
+    except Exception as e:  # noqa: BLE001
+        results.setdefault("spec_versions_errors", []).append(
+            f"{from_name}: {type(e).__name__}: {e}")
+
+
 async def _apply_agent_renames_chroma(
     chroma, from_project: str, from_agent: str,
     to_project: str, to_agent: str,
@@ -353,11 +365,11 @@ async def _apply_agent_renames_chroma(
             except Exception:
                 pass
             results["state_spec_moved"] = 1
-            results["state_spec_versions_moved"] = await move_history(
-                chroma, from_project, to_project,
-                f"state:{from_agent}", f"state:{to_agent}")
     except Exception:
         pass
+    if results["state_spec_moved"]:
+        await _move_spec_history(chroma, results, from_project, to_project,
+                                 f"state:{from_agent}", f"state:{to_agent}")
 
     # 2. Update metadata fields on remaining docs in proj_<from_project>.
     fields_to_rewrite = (
@@ -409,7 +421,10 @@ async def _apply_agent_renames_chroma(
                     moved_ids.add(doc_id)
                     moved += 1
                 except Exception:
-                    pass
+                    continue
+                if m.get("type") == "spec" and m.get("spec_name"):
+                    await _move_spec_history(chroma, results, from_project, to_project,
+                                             m["spec_name"], m["spec_name"])
             # Delete the moved IDs from source for this field's batch
             try:
                 ids_to_delete = [i for i in ids if i in moved_ids]

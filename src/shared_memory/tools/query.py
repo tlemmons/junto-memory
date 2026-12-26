@@ -209,6 +209,14 @@ async def memory_query(
         _conds.append({"scope_key": {"$in": _scope_keys}})
         _scoped_where = {"$and": _conds} if len(_conds) > 1 else _conds[0]
 
+    # Pre-R8 spec history rows (the only specs in shared_context) have no
+    # project. Filter them in the query, not after it: only 2 rows are kept
+    # per shared collection, and hidden ones would push out real results.
+    _context_where = None
+    if scoped_projects(_sinfo) is not None:
+        _conds = [{k: v} for k, v in where_filter.items()] + [{"type": {"$ne": "spec"}}]
+        _context_where = {"$and": _conds} if len(_conds) > 1 else _conds[0]
+
     # Search project collection if specified
     if project:
         try:
@@ -342,7 +350,8 @@ async def memory_query(
                 # Max 2 from each shared collection
                 shared_results, _chunked = await _vscan(
                     shared, rerank.POOL_SHARED if _rr else min(2, limit),
-                    _scoped_where if _is_scoped else None)
+                    _scoped_where if _is_scoped
+                    else _context_where if shared_name == "context" else None)
                 _shared_min = (_chunk_min + 0.1) if _chunked else shared_threshold
 
                 if shared_results["documents"] and shared_results["documents"][0]:

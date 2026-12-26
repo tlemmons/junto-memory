@@ -198,7 +198,7 @@ def _recall_excluded(doc_id, meta, agent):
     - other agents' session digests (handoffs, park-summary learnings).
     - self-echo: requester's own docs updated within 48h (only when the
       request identifies the agent)."""
-    if str(doc_id).startswith("spec_state_"):
+    if str(doc_id).startswith(("spec_state_", "spec_history_")):  # history: old spec versions
         return True
     if meta.get("verification") == "rejected":  # interface:verification-state-v0
         return True

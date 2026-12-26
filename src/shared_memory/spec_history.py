@@ -45,13 +45,33 @@ async def _collection(chroma):
     return await chroma.get_or_create_collection(name=HISTORY_COLLECTION)
 
 
+async def _free_id(col, base: str, content: str) -> Optional[str]:
+    """`base`, or base#2, #3... when it holds other content. None = already stored.
+
+    A version label can be reused (define_spec accepts any version), and
+    Chroma's add() silently ignores a taken id, which would lose the text.
+    """
+    n, rid = 1, base
+    while True:
+        got = await col.get(ids=[rid], include=["documents"])
+        if not got["ids"]:
+            return rid
+        if got["documents"][0] == content:
+            return None
+        n += 1
+        rid = f"{base}#{n}"
+
+
 async def archive_version(chroma, *, project: Optional[str], name: str, version: str,
                           owner: str, content: str, archived_at: str, archived_by: str) -> None:
     """Keep a replaced spec version. Best-effort: never blocks the spec write."""
     try:
         col = await _collection(chroma)
+        rid = await _free_id(col, history_id(project, name, version), content)
+        if rid is None:
+            return
         await col.add(
-            ids=[history_id(project, name, version)],
+            ids=[rid],
             documents=[content],
             metadatas=[{
                 "title": f"Spec History: {name} v{version}",
@@ -115,22 +135,20 @@ async def move_history(chroma, from_project: str, to_project: str,
     if from_name is not None:
         where = {"$and": [{"project": src}, {"spec_name": from_name}]}
     got = await col.get(where=where, include=["documents", "metadatas"])
-    ids = got.get("ids") or []
-    batch = 50
-    for off in range(0, len(ids), batch):
-        old, docs, metas = [], [], []
-        for i in range(off, min(off + batch, len(ids))):
-            m = dict(got["metadatas"][i])
-            m["project"] = dst
-            if to_name is not None:
-                m["spec_name"] = to_name
-                m["title"] = f"Spec History: {to_name} v{m.get('spec_version', '')}"
-            old.append(ids[i])
-            docs.append(got["documents"][i])
-            metas.append(m)
-        new = [history_id(dst, m["spec_name"], m.get("spec_version", "")) for m in metas]
-        await col.upsert(ids=new, documents=docs, metadatas=metas)
-        stale = [o for o in old if o not in set(new)]
-        if stale:
-            await col.delete(ids=stale)
-    return len(ids)
+    moved = 0
+    for rid, doc, meta in zip(got.get("ids") or [], got["documents"], got["metadatas"]):
+        m = dict(meta)
+        m["project"] = dst
+        if to_name is not None:
+            m["spec_name"] = to_name
+            m["title"] = f"Spec History: {to_name} v{m.get('spec_version', '')}"
+        base = history_id(dst, m["spec_name"], m.get("spec_version", ""))
+        if rid.split("#")[0] == base:
+            continue
+        # The target may have history of its own under this name: keep both.
+        new = await _free_id(col, base, doc)
+        if new is not None:
+            await col.add(ids=[new], documents=[doc], metadatas=[m])
+        await col.delete(ids=[rid])
+        moved += 1
+    return moved

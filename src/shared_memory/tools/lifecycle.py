@@ -551,7 +551,7 @@ async def memory_archive_by_tag(
 
                 # Check if tag matches (tags stored as JSON string)
                 tags = json.loads(meta.get("tags", "[]"))
-                if tag not in tags:
+                if tag not in tags or legacy_hidden(session_info, doc_id):
                     continue
 
                 # Skip already archived
@@ -679,7 +679,7 @@ async def memory_restore_by_tag(
 
                 # Check if tag matches
                 tags = json.loads(meta.get("tags", "[]"))
-                if tag not in tags:
+                if tag not in tags or legacy_hidden(session_info, doc_id):
                     continue
 
                 # Restore to previous status or active
