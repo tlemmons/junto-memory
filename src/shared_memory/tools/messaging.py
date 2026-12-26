@@ -324,6 +324,7 @@ def _message_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
         "require_human": bool(doc.get("require_human", False)),
         "user_originated": bool(doc.get("user_originated", False)),
         "sent_by_human": bool(doc.get("sent_by_human", False)),
+        "human_authored": doc.get("human_authored"),
         "human_interacted": bool(doc.get("human_interacted", False)),
         "push_suppressed": bool(doc.get("push_suppressed", False)),
         "push_suppress_reason": doc.get("push_suppress_reason"),
@@ -755,6 +756,16 @@ def find_duplicate_send(db, to_instance, to_project, from_instance, message,
     })
 
 
+def resolve_human_authored(role: Optional[str], stated: Optional[bool]) -> Optional[bool]:
+    """The human_authored value to store (interface:human-authored-v0).
+
+    The sender's own statement, kept only for role exactly "user" (the test
+    that sets sent_by_human). Not "user or higher": Apron-started agents hold
+    "owner". None = a user-tier sender didn't say.
+    """
+    return stated if role == "user" else False
+
+
 @mcp.tool()
 async def memory_send_message(
     session_id: str,
@@ -768,6 +779,7 @@ async def memory_send_message(
     chain_depth: Optional[int] = None,
     require_human: bool = False,
     human_interacted: bool = False,
+    human_authored: Optional[bool] = None,
     component: Optional[str] = None,
     subject: Optional[str] = None,
     ctx: Context = None
@@ -831,6 +843,10 @@ async def memory_send_message(
             this on outbound sends made while processing a Tom-typed prompt).
             When True, refreshes the sender's per-agent recency window. Trusted
             in non-adversarial environments; default False on automated replies.
+        human_authored: True ONLY when the WHOLE body is a human's own words,
+            passed on unchanged. If you added, summarized or reworded anything,
+            leave it out. Kept only for sessions with a user-tier key; any other
+            session stores false (interface:human-authored-v0).
         component: Optional sub-group under the project this message belongs to
             (design:unified-messaging-v0 Stage 1 — ADDRESSING). Free-form,
             human-chosen (e.g. "camera-sync"). Stage 1 carries it as first-class
@@ -929,6 +945,7 @@ async def memory_send_message(
     # definition the start of a fresh chain even when threaded for UI
     # continuity. Hard-cap check below is naturally bypassed (0 < cap).
     sent_by_human = session_info.get("role") == "user"
+    authored = resolve_human_authored(session_info.get("role"), human_authored)
 
     if sent_by_human:
         final_depth = 0
@@ -1074,6 +1091,7 @@ async def memory_send_message(
         "chain_depth": final_depth,
         "require_human": final_require_human,
         "sent_by_human": sent_by_human,
+        "human_authored": authored,
         "human_interacted": bool(human_interacted),
         # Legacy field kept during transition. The instance-prefix variant is
         # forgeable; new code should read sent_by_human instead.
@@ -1220,6 +1238,7 @@ async def memory_send_message(
         "chain_depth": final_depth,
         "effective_chain_depth": effective_chain_depth,
         "sent_by_human": sent_by_human,
+        "human_authored": authored,
         "human_interacted": bool(human_interacted),
         "require_human": final_require_human,
         "destructive_match": body_is_destructive,
@@ -1482,6 +1501,7 @@ async def memory_get_messages(
             "require_human": bool(doc.get("require_human", False)),
             "user_originated": bool(doc.get("user_originated", False)),
             "sent_by_human": is_sent_by_human,
+            "human_authored": doc.get("human_authored"),
             "human_interacted": bool(doc.get("human_interacted", False)),
             "push_suppressed": bool(doc.get("push_suppressed", False)),
             "push_suppress_reason": doc.get("push_suppress_reason"),
@@ -2252,6 +2272,7 @@ def _format_inbox_message(doc: Dict[str, Any]) -> Dict[str, Any]:
         "require_human": bool(doc.get("require_human", False)),
         "user_originated": bool(doc.get("user_originated", False)),
         "sent_by_human": bool(doc.get("sent_by_human", False)),
+        "human_authored": doc.get("human_authored"),
         "human_interacted": bool(doc.get("human_interacted", False)),
         "push_suppressed": bool(doc.get("push_suppressed", False)),
         "push_suppress_reason": doc.get("push_suppress_reason"),
@@ -2493,6 +2514,8 @@ def _build_announce_packet(msg_doc, promoted: bool = False):
         # server-side at send; not a send parameter, so agents can't forge it).
         # An agent relaying Tom's words is NOT sent_by_human.
         "sent_by_human": bool(msg_doc.get("sent_by_human", False)),
+        # interface:human-authored-v0: true = the human's own words; null = not stated.
+        "human_authored": msg_doc.get("human_authored"),
     }
     if mode == "inject":
         packet["body"] = msg_doc.get("message")
