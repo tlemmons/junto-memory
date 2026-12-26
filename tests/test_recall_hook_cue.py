@@ -51,6 +51,7 @@ def _run_main(monkeypatch, capsys, tmp_path):
 
 def test_unset_project_searches_nothing_and_says_so(monkeypatch, capsys, tmp_path):
     monkeypatch.delenv("JUNTO_PROJECT", raising=False)
+    monkeypatch.delenv("JUNTO_RECALL_PROJECT", raising=False)
     sent, out = _run_main(monkeypatch, capsys, tmp_path)
     assert sent == []
     assert "JUNTO_PROJECT is not set" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
@@ -58,5 +59,13 @@ def test_unset_project_searches_nothing_and_says_so(monkeypatch, capsys, tmp_pat
 
 def test_set_project_is_the_one_searched(monkeypatch, capsys, tmp_path):
     monkeypatch.setenv("JUNTO_PROJECT", "nimbus")
+    monkeypatch.setenv("JUNTO_RECALL_PROJECT", "other")
     sent, out = _run_main(monkeypatch, capsys, tmp_path)
     assert [b["project"] for b in sent] == ["nimbus"] and out == ""
+
+
+def test_recall_project_is_the_fallback(monkeypatch, capsys, tmp_path):
+    monkeypatch.delenv("JUNTO_PROJECT", raising=False)
+    monkeypatch.setenv("JUNTO_RECALL_PROJECT", "cerebro")
+    sent, _ = _run_main(monkeypatch, capsys, tmp_path)
+    assert [b["project"] for b in sent] == ["cerebro"]

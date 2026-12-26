@@ -16,12 +16,14 @@ against later memory_get_by_id calls to measure follow-through.
 
 Env knobs:
   JUNTO_RECALL_URL     default http://localhost:8080/recall
-  JUNTO_PROJECT        REQUIRED. Unset = no search, and the agent sees a one-line
-                       notice instead. There is no default on purpose: a wrong
+  JUNTO_PROJECT        REQUIRED (or JUNTO_RECALL_PROJECT, read second). Both
+                       unset = no search, and the agent sees a one-line notice. There is no default on purpose: a wrong
                        project returns plausible headers from someone else's
-                       memory. Hosts that must keep it out of the session env
-                       (Apron) set it inside the hook command:
-                       "JUNTO_PROJECT=myproject python3 .../recall_prompt_hook.py"
+                       memory. To set it for this hook only, put it in the
+                       command: "JUNTO_PROJECT=myproject python3 .../recall_prompt_hook.py"
+  JUNTO_RECALL_PROJECT the project, from hosts that must keep JUNTO_PROJECT out
+                       of the session env (Apron: JUNTO_AGENT + JUNTO_PROJECT
+                       there would start the junto-inbox plugin)
   JUNTO_AGENT          default unset (omitted from request)
   JUNTO_RECALL_K       default 5
   JUNTO_RECALL_TIMEOUT default 4 (seconds)
@@ -125,7 +127,8 @@ def main():
     if len(window) < 40:  # trivial prompts ("go", "yes") — not worth a query
         return
 
-    project = (os.environ.get("JUNTO_PROJECT") or "").strip()
+    project = ((os.environ.get("JUNTO_PROJECT") or "").strip()
+               or (os.environ.get("JUNTO_RECALL_PROJECT") or "").strip())
     if not project:
         _emit("<junto-recall>off: JUNTO_PROJECT is not set for the recall hook, "
               "so nothing was searched. Set it in the hook command in "
