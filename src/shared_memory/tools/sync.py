@@ -856,34 +856,18 @@ def _spec_metadata(payload):
 
 
 async def _archive_spec_to_history(chroma, payload, prior_content, prior_meta):
-    """Mirror memory_define_spec's history archive (specs.py:168-187)."""
-    history_collection = await chroma.get_or_create_collection(name="shared_context")
-    spec_name = payload.get("spec_name", "")
-    prior_version = prior_meta.get("spec_version", "")
-    history_id = (
-        f"spec_history_{spec_name.replace(':', '_')}_"
-        f"{prior_version.replace('.', '_')}"
+    """Same history row memory_define_spec writes (spec_history.archive_version)."""
+    from shared_memory.spec_history import archive_version
+    await archive_version(
+        chroma,
+        project=prior_meta.get("project") or payload.get("project") or "",
+        name=payload.get("spec_name", ""),
+        version=prior_meta.get("spec_version", ""),
+        owner=prior_meta.get("spec_owner", ""),
+        content=prior_content or "",
+        archived_at=payload.get("updated_at") or "",
+        archived_by=payload.get("owner", ""),
     )
-    metadata = {
-        "title": f"Spec History: {spec_name} v{prior_version}",
-        "type": "spec",
-        "spec_name": spec_name,
-        "spec_version": prior_version,
-        "spec_owner": prior_meta.get("spec_owner", ""),
-        "archived_at": payload.get("updated_at"),
-        "archived_by": payload.get("owner", ""),
-        "status": "archived",
-    }
-    try:
-        await history_collection.add(
-            ids=[history_id],
-            documents=[prior_content or ""],
-            metadatas=[metadata],
-        )
-    except Exception:
-        # Matches emit-side semantics — history is best-effort. The
-        # current-spec write is what callers query.
-        pass
 
 
 async def _file_spec_conflict_backlog(

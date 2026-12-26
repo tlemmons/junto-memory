@@ -33,6 +33,7 @@ from shared_memory.helpers import (
     utc_now,
     utc_now_iso,
 )
+from shared_memory.spec_history import legacy_hidden
 from shared_memory.state import active_sessions, active_signals
 from shared_memory.versioning import version_labels
 
@@ -366,6 +367,8 @@ async def memory_query(
                                 continue
 
                         doc_id = shared_results["ids"][0][i] if shared_results["ids"] else None
+                        if legacy_hidden(_sinfo, doc_id):
+                            continue
 
                         staleness = format_staleness_warning(meta)
 
@@ -689,6 +692,9 @@ async def memory_get_by_id(
                     and collection_allowed(_sess_info, col.name)):
                 collections_to_search.append(col)
 
+    # Pre-R8 spec history rows have no project; a scoped key can't have them.
+    _hist_sess = active_sessions.get(session_id)
+
     async def _found_response(col, found_id: str, meta: dict, doc: str,
                               resolved_from: str = None) -> str:
         # Update access tracking
@@ -806,7 +812,7 @@ async def memory_get_by_id(
         # Outside the try: a failure while BUILDING the response (e.g. an
         # unserializable facet value, 2026-12-21) must surface as an error,
         # not be swallowed into "Document not found".
-        if result["ids"]:
+        if result["ids"] and not legacy_hidden(_hist_sess, doc_id):
             meta = result["metadatas"][0]
             doc = result["documents"][0] if result["documents"] else ""
             return await _found_response(col, doc_id, meta, doc)
@@ -824,7 +830,7 @@ async def memory_get_by_id(
             try:
                 res = await col.get(include=[])
                 for fid in res["ids"]:
-                    if fid in matches:
+                    if fid in matches or legacy_hidden(_hist_sess, fid):
                         continue
                     if "_" in doc_id:
                         matched = fid.startswith(doc_id)

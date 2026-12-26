@@ -17,6 +17,7 @@ from shared_memory.helpers import (
     utc_now_iso,
 )
 from shared_memory.op_log import emit_op_log_from_context
+from shared_memory.spec_history import legacy_hidden
 from shared_memory.state import active_sessions, active_signals
 
 
@@ -170,7 +171,7 @@ async def _locate_doc(chroma, session_id, doc_id, project):
     for label, col in candidates:
         searched.append(label)
         r = await col.get(ids=[doc_id], include=["documents", "metadatas"])
-        if r["ids"]:
+        if r["ids"] and not legacy_hidden(active_sessions.get(session_id), doc_id):
             collection, result = col, r
             break
 
@@ -188,7 +189,8 @@ async def _locate_doc(chroma, session_id, doc_id, project):
                 _name = getattr(_c, "name", str(_c))
                 if _name in _searched_names:
                     continue
-                if not collection_allowed(active_sessions.get(session_id), _name):
+                if (not collection_allowed(active_sessions.get(session_id), _name)
+                        or legacy_hidden(active_sessions.get(session_id), doc_id)):
                     continue  # never reveal another project's doc (tenant isolation R4)
                 _probe = await _c.get(ids=[doc_id], include=["metadatas"])
                 if _probe.get("ids"):

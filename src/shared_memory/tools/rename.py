@@ -28,6 +28,7 @@ from shared_memory.helpers import (
     utc_now,
     utc_now_iso,
 )
+from shared_memory.spec_history import move_history
 
 ALIAS_TTL_DAYS = 30
 
@@ -352,6 +353,9 @@ async def _apply_agent_renames_chroma(
             except Exception:
                 pass
             results["state_spec_moved"] = 1
+            results["state_spec_versions_moved"] = await move_history(
+                chroma, from_project, to_project,
+                f"state:{from_agent}", f"state:{to_agent}")
     except Exception:
         pass
 
@@ -577,6 +581,13 @@ async def _apply_project_rename_chroma(chroma, from_project: str, to_project: st
             results["chroma_metadata_docs"] = count
         except Exception:
             pass
+
+    # Archived spec versions are keyed by project
+    if renamed:
+        try:
+            results["spec_versions_moved"] = await move_history(chroma, from_project, to_project)
+        except Exception as e:  # noqa: BLE001
+            results["spec_versions_error"] = f"{type(e).__name__}: {e}"
 
     # shared_work: project field
     try:

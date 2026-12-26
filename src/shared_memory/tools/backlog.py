@@ -9,7 +9,12 @@ from mcp.server.fastmcp import Context
 
 from shared_memory import task_events
 from shared_memory.app import mcp
-from shared_memory.auth import collection_allowed, project_allowed, tenant_isolation_error
+from shared_memory.auth import (
+    collection_allowed,
+    project_allowed,
+    recovered_project_error,
+    tenant_isolation_error,
+)
 from shared_memory.clients import get_chroma, get_mongo
 from shared_memory.config import (
     BACKLOG_ADD_STATUSES,
@@ -83,6 +88,9 @@ async def memory_add_backlog_item(
     # and re-route swallowed params before description enters the doc / op-log.
     from shared_memory.write_lint import recover_envelope_leak
     description, project, _lint_notes = recover_envelope_leak(description, "description", project)
+    _denied = recovered_project_error(active_sessions[session_id], project)
+    if _denied:
+        return _denied
     from shared_memory.redact import redact_fields, redaction_notice
     (title, description), _redacted = redact_fields(
         title, description, tool="memory_add_backlog_item", session_id=session_id,

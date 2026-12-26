@@ -5,8 +5,9 @@ from typing import List, Optional
 
 from mcp.server.fastmcp import Context
 
+from shared_memory import spec_history
 from shared_memory.app import mcp
-from shared_memory.auth import collection_allowed
+from shared_memory.auth import collection_allowed, recovered_project_error, scoped_projects
 from shared_memory.clients import get_chroma, get_mongo
 from shared_memory.config import (
     MAX_CONTENT_SIZE,
@@ -157,6 +158,9 @@ async def memory_define_spec(
     # silently defaulting.
     from shared_memory.write_lint import recover_envelope_leak
     content, project, _spec_lint_notes = recover_envelope_leak(content, "content", project)
+    _denied = recovered_project_error(active_sessions[session_id], project)
+    if _denied:
+        return _denied
     from shared_memory.redact import redact_fields, redaction_notice
     (content,), _redacted = redact_fields(
         content, tool="memory_define_spec", session_id=session_id, fields=["content"])
@@ -253,9 +257,6 @@ async def memory_define_spec(
                     ),
                 })
 
-    # Version history collection (shared for all specs)
-    history_collection = await get_shared_collection(chroma, "context")
-
     if existing:
         # Check owner permission
         existing_owner = existing["metadata"].get("spec_owner", "")
@@ -319,26 +320,11 @@ async def memory_define_spec(
                 parts[2] = str(int(parts[2]) + 1)
             version = ".".join(parts)
 
-        # Archive the previous version to history
-        history_id = f"spec_history_{name.replace(':', '_')}_{current_version.replace('.', '_')}"
-        history_metadata = {
-            "title": f"Spec History: {name} v{current_version}",
-            "type": "spec",
-            "spec_name": name,
-            "spec_version": current_version,
-            "spec_owner": existing_owner,
-            "archived_at": now,
-            "archived_by": owner,
-            "status": "archived"
-        }
-        try:
-            await history_collection.add(
-                ids=[history_id],
-                documents=[existing["content"]],
-                metadatas=[history_metadata]
-            )
-        except Exception:
-            pass  # History is best-effort
+        # Keep the previous version, filed under its project (spec_history.py)
+        await spec_history.archive_version(
+            chroma, project=project, name=name, version=current_version,
+            owner=existing_owner, content=existing["content"],
+            archived_at=now, archived_by=owner)
 
         action = "updated"
     else:
@@ -534,11 +520,13 @@ async def memory_get_spec(
     # exactly as before.
     if project:
         collections_to_try = [await get_project_collection(chroma, project)]
+        history_projects = [project]
     else:
         collections_to_try = []
         sess_proj = normalize_project(active_sessions[session_id].get("project", ""))
         if sess_proj:
             collections_to_try.append(await get_project_collection(chroma, sess_proj))
+        history_projects = ([sess_proj] if sess_proj else []) + [""]
         collections_to_try.append(await get_shared_collection(chroma, "patterns"))
 
     # Collect ACTIVE matches across the candidate collections, then pick the
@@ -570,32 +558,43 @@ async def memory_get_spec(
     ) if candidates else None
 
     if version:
-        # 1) Try the historical version in the shared history collection.
-        history_collection = await get_shared_collection(chroma, "context")
-        history_id = f"spec_history_{name.replace(':', '_')}_{version.replace('.', '_')}"
+        sess_info = active_sessions[session_id]
+        # The CURRENT version is never archived (only superseded ones are), so
+        # a request for the current label falls through to the live doc below.
+        is_current = bool(current_doc and current_doc["meta"].get("spec_version") == version)
+        old = None
+        legacy = False
         try:
-            result = await history_collection.get(ids=[history_id], include=["documents", "metadatas"])
-            if result["ids"]:
-                meta = result["metadatas"][0]
-                return json.dumps({
-                    "spec_name": name,
-                    "version": version,
-                    "owner": meta.get("spec_owner"),
-                    "content": result["documents"][0],
-                    "archived_at": meta.get("archived_at"),
-                    "note": "This is a historical version, not the current spec."
-                }, indent=2)
+            old = await spec_history.get_version(
+                chroma, sess_info, history_projects, name, version)
+            if old is None and not is_current:
+                old = await spec_history.get_legacy_version(
+                    await get_shared_collection(chroma, "context"), sess_info, name, version)
+                legacy = old is not None
         except Exception:
             pass
-        # 2) The CURRENT version is never archived to history (only superseded
-        # versions are), so an explicit request for the current label would 404.
-        # Fall through to the live doc when the requested version IS current;
-        # otherwise it genuinely isn't available.
-        if not (current_doc and current_doc["meta"].get("spec_version") == version):
+        if old is not None:
+            note = "This is a historical version, not the current spec."
+            if legacy:
+                note += (" It was archived before versions recorded their project, so it may "
+                         "belong to a same-named spec in another project.")
             return json.dumps({
+                "spec_name": name,
+                "version": version,
+                "owner": old["meta"].get("spec_owner"),
+                "content": old["content"],
+                "archived_at": old["meta"].get("archived_at"),
+                "note": note,
+            }, indent=2)
+        if not is_current:
+            missing = {
                 "error": f"Version {version} not found for spec '{name}'",
                 "suggestion": "Use memory_list_specs to see available versions"
-            })
+            }
+            if scoped_projects(sess_info) is not None:
+                missing["note"] = ("Versions archived before history recorded a project are "
+                                   "not readable with a project-scoped key.")
+            return json.dumps(missing)
 
     # Current version (or current-as-requested-version).
     if current_doc:
@@ -721,23 +720,27 @@ async def memory_list_specs(
 
     # Get version history if requested
     if include_versions:
-        history_collection = await get_shared_collection(chroma, "context")
-        # Build a spec_name -> [archived versions] index in ONE pass. The old
-        # per-spec where={spec_name, status} multi-key filter was UNRELIABLE in
-        # ChromaDB (same reason the main query above filters in Python) — it
-        # silently returned nothing, so every spec reported all_versions=[current]
-        # even though the history is fully intact. That false "no history" is
-        # what made a clobbered state spec look unrecoverable.
-        hist_by_name = {}
+        _me = active_sessions.get(session_id)
         try:
-            all_hist = await history_collection.get(include=["metadatas"])
-            for m in all_hist.get("metadatas", []) or []:
-                if m and m.get("status") == "archived" and m.get("spec_name"):
-                    hist_by_name.setdefault(m["spec_name"], []).append(m.get("spec_version"))
+            hist = await spec_history.versions_by_spec(chroma, _me)
         except Exception:
-            hist_by_name = {}
+            hist = {}
+        # Legacy rows carry no project, so they match by name only and scoped
+        # keys don't get them. Filter in Python: a multi-key where on this
+        # collection silently returned nothing, which made intact history
+        # look lost.
+        legacy_by_name = {}
+        if scoped_projects(_me) is None:
+            try:
+                all_hist = await (await get_shared_collection(chroma, "context")).get(include=["metadatas"])
+                for m in all_hist.get("metadatas", []) or []:
+                    if m and m.get("status") == "archived" and m.get("spec_name"):
+                        legacy_by_name.setdefault(m["spec_name"], []).append(m.get("spec_version"))
+            except Exception:
+                legacy_by_name = {}
         for spec in specs:
-            versions = list(hist_by_name.get(spec["name"], []))
+            _proj = "" if spec["project"] == "shared" else normalize_project(spec["project"])
+            versions = hist.get((_proj, spec["name"]), []) + legacy_by_name.get(spec["name"], [])
             versions.append(spec["version"])  # include current
             spec["all_versions"] = sorted({v for v in versions if v}, reverse=True)
 
