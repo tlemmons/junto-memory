@@ -1,6 +1,8 @@
 """contrib/hooks/recall_prompt_hook.py cue mode: prompt-only query, routine skip."""
 
 import importlib.util
+import io
+import json
 import pathlib
 
 _spec = importlib.util.spec_from_file_location(
@@ -29,3 +31,32 @@ def test_cue_keeps_inject_channel_bodies():
 
 def test_cue_caps_length():
     assert len(hook.build_cue({"prompt": "a" * 10_000})) == hook.PROMPT_CAP
+
+
+def _run_main(monkeypatch, capsys, tmp_path):
+    sent = []
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(json.loads(req.data))
+        return io.BytesIO(b'{"count": 0}')
+
+    monkeypatch.setattr(hook.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setenv("JUNTO_RECALL_QUERY", "cue")
+    monkeypatch.setenv("JUNTO_RECALL_LOG", str(tmp_path / "log.jsonl"))
+    monkeypatch.delenv("JUNTO_RECALL_DISABLE", raising=False)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({"prompt": "x" * 60})))
+    hook.main()
+    return sent, capsys.readouterr().out
+
+
+def test_unset_project_searches_nothing_and_says_so(monkeypatch, capsys, tmp_path):
+    monkeypatch.delenv("JUNTO_PROJECT", raising=False)
+    sent, out = _run_main(monkeypatch, capsys, tmp_path)
+    assert sent == []
+    assert "JUNTO_PROJECT is not set" in json.loads(out)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_set_project_is_the_one_searched(monkeypatch, capsys, tmp_path):
+    monkeypatch.setenv("JUNTO_PROJECT", "nimbus")
+    sent, out = _run_main(monkeypatch, capsys, tmp_path)
+    assert [b["project"] for b in sent] == ["nimbus"] and out == ""

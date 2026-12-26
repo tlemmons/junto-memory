@@ -16,7 +16,12 @@ against later memory_get_by_id calls to measure follow-through.
 
 Env knobs:
   JUNTO_RECALL_URL     default http://localhost:8080/recall
-  JUNTO_PROJECT        default junto
+  JUNTO_PROJECT        REQUIRED. Unset = no search, and the agent sees a one-line
+                       notice instead. There is no default on purpose: a wrong
+                       project returns plausible headers from someone else's
+                       memory. Hosts that must keep it out of the session env
+                       (Apron) set it inside the hook command:
+                       "JUNTO_PROJECT=myproject python3 .../recall_prompt_hook.py"
   JUNTO_AGENT          default unset (omitted from request)
   JUNTO_RECALL_K       default 5
   JUNTO_RECALL_TIMEOUT default 4 (seconds)
@@ -95,6 +100,15 @@ def build_cue(hook_input):
     return prompt.strip()
 
 
+def _emit(context):
+    print(json.dumps({
+        "hookSpecificOutput": {
+            "hookEventName": "UserPromptSubmit",
+            "additionalContext": context,
+        }
+    }))
+
+
 def main():
     if os.environ.get("JUNTO_RECALL_DISABLE"):
         return
@@ -111,8 +125,15 @@ def main():
     if len(window) < 40:  # trivial prompts ("go", "yes") — not worth a query
         return
 
+    project = (os.environ.get("JUNTO_PROJECT") or "").strip()
+    if not project:
+        _emit("<junto-recall>off: JUNTO_PROJECT is not set for the recall hook, "
+              "so nothing was searched. Set it in the hook command in "
+              "settings.json.</junto-recall>")
+        return
+
     body = {
-        "project": os.environ.get("JUNTO_PROJECT", "junto"),
+        "project": project,
         "query": window,
         "k": int(os.environ.get("JUNTO_RECALL_K", "5")),
     }
@@ -170,12 +191,7 @@ def main():
     except OSError:
         pass
 
-    print(json.dumps({
-        "hookSpecificOutput": {
-            "hookEventName": "UserPromptSubmit",
-            "additionalContext": context,
-        }
-    }))
+    _emit(context)
 
 
 if __name__ == "__main__":
