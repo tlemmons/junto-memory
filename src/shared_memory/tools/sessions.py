@@ -406,6 +406,7 @@ async def memory_start_session(
     # (user/admin/owner). Invalid keys remain hard-rejected.
     _auth_role = "agent"  # default when auth disabled OR soft-auth fallback
     _auth_projects = []   # empty = all projects
+    _key_fp = None  # fingerprint of a validated key (session_binding.classify)
     _key_validated = False  # true only when a real key passed validate_api_key
     try:
         from shared_memory.auth import AUTH_ENABLED, check_project_access, get_header_api_key, validate_api_key
@@ -431,6 +432,8 @@ async def memory_start_session(
                 _auth_role = key_info["role"]
                 _auth_projects = key_info.get("projects", [])
                 _key_validated = True
+                from shared_memory.session_binding import key_fingerprint
+                _key_fp = key_fingerprint(api_key)
 
                 # Tenant isolation: check project access
                 if not check_project_access(_auth_projects, project):
@@ -806,7 +809,8 @@ async def memory_start_session(
         session_id = rebind_session_id
     else:
         # Generate session ID
-        session_id = f"{project}_{claude_instance}_{uuid.uuid4().hex[:8]}"
+        # 16 hex: the id carries the session's role, so it must not be guessable.
+        session_id = f"{project}_{claude_instance}_{uuid.uuid4().hex[:16]}"
         # Ephemeral identities (per-run reporters): the new session replaces the old ones.
         from shared_memory.helpers import replace_ephemeral_sessions
         replace_ephemeral_sessions(project, claude_instance)
@@ -824,6 +828,7 @@ async def memory_start_session(
         "tmux_target": tmux_target,
         "role": _auth_role,
         "allowed_projects": _auth_projects,
+        "key_fp": _key_fp,
         # Mechanism A: active_sessions is the auth carrier so a principal MUST
         # have an entry, but every session-keyed enumerator (get_active_work,
         # the other_claudes briefing block) filters on this flag.
@@ -848,6 +853,8 @@ async def memory_start_session(
         from shared_memory.state import mcp_session_to_app
         if ctx is not None and getattr(ctx, "session", None) is not None:
             mcp_session_to_app[ctx.session] = session_id
+            from shared_memory.session_binding import note_binding
+            note_binding(ctx.session, session_id)
     except Exception:
         pass  # binding is best-effort; auth handlers fall back to "unknown"
 

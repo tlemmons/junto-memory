@@ -15,6 +15,7 @@ from shared_memory.helpers import (
     require_session,
     utc_now_iso,
 )
+from shared_memory.session_binding import session_ref
 from shared_memory.state import active_sessions, file_locks
 
 
@@ -73,7 +74,7 @@ async def memory_lock_files(
                 conflicts.append({
                     "file": file_path,
                     "held_by": lock_info.get("claude_instance"),
-                    "session_id": lock_info.get("session_id"),
+                    "session_ref": session_ref(lock_info.get("session_id")),
                     "since": lock_info.get("locked_at"),
                     "reason": lock_info.get("reason"),
                     "stale": is_lock_stale(lock_info)
@@ -92,7 +93,7 @@ async def memory_lock_files(
                     conflicts.append({
                         "file": locked_path,
                         "held_by": lock_info.get("claude_instance"),
-                        "session_id": lock_info.get("session_id"),
+                        "session_ref": session_ref(lock_info.get("session_id")),
                         "since": lock_info.get("locked_at"),
                         "reason": lock_info.get("reason"),
                         "stale": is_lock_stale(lock_info)
@@ -227,7 +228,7 @@ async def memory_get_locks(
         lock_data = {
             "file": file_path,
             "held_by": lock_info.get("claude_instance"),
-            "session_id": lock_info.get("session_id"),
+            "session_ref": session_ref(lock_info.get("session_id")),
             "since": lock_info.get("locked_at"),
             "reason": lock_info.get("reason"),
             "stale": is_lock_stale(lock_info)

@@ -163,7 +163,7 @@ Live sessions are mirrored to Mongo (`JUNTO_SESSION_PERSIST`, default on), so a 
 
 The server maintains a set of **behavioral guidelines** that are injected into every agent's session at start. These are server-managed rules that override defaults from CLAUDE.md files and the system prompt template — when they conflict, guidelines win.
 
-Global guidelines apply to all projects. Project-scoped guidelines apply to one project only. Guidelines are managed via `memory_guidelines(action="list|set|delete|get")`.
+Global guidelines apply to all projects. Project-scoped guidelines apply to one project only. Guidelines are managed via `memory_guidelines(action="list|set|delete|get|check")`; `set` and `delete` need your `session_id`.
 
 As of v1.28, the 15 standard global guidelines are **code-seeded** — they are baked into the server binary and automatically upserted on every boot. This means deploying a new server version automatically brings all agents up to the latest global guidelines without any manual DB operation.
 

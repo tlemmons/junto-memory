@@ -16,6 +16,7 @@ from shared_memory.intent import (
 )
 from shared_memory.project_scope import build_call_tool_handler_with_project_scope
 from shared_memory.readonly_gate import build_call_tool_handler_with_readonly_gate
+from shared_memory.session_binding import build_call_tool_handler_with_session_binding
 from shared_memory.timing import build_call_tool_handler_with_timing
 
 # Allow connections from any host (for remote access via IP or proxy)
@@ -67,6 +68,8 @@ _orig_call_tool_handler = mcp._mcp_server.request_handlers[_mcp_types.CallToolRe
 #   timing        — measures total wall time including all inner wrappers
 #   error_flag    — post-processes the final result
 #   session_alias — junto_session → session_id (must precede idle_park)
+#   session_binding — logs a session used from another connection; never
+#                   refuses (interface:session-auth-hardening-v0)
 #   project_scope — rejects project args outside a scoped key's projects
 #                   (interface:project-scope-enforcement-v0 R1; after
 #                   session_alias, before idle_park so a rejection never
@@ -81,10 +84,12 @@ mcp._mcp_server.request_handlers[_mcp_types.CallToolRequest] = (
     build_call_tool_handler_with_timing(
         build_call_tool_handler_with_error_flag(
             build_call_tool_handler_with_session_alias(
-                build_call_tool_handler_with_project_scope(
-                    build_call_tool_handler_with_readonly_gate(
-                        build_call_tool_handler_with_idle_park(
-                            build_call_tool_handler_with_intent(_orig_call_tool_handler)
+                build_call_tool_handler_with_session_binding(
+                    build_call_tool_handler_with_project_scope(
+                        build_call_tool_handler_with_readonly_gate(
+                            build_call_tool_handler_with_idle_park(
+                                build_call_tool_handler_with_intent(_orig_call_tool_handler)
+                            )
                         )
                     )
                 )

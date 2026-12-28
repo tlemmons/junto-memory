@@ -6,6 +6,11 @@ version via `memory_health` (`server_version`).
 
 ## [Unreleased]
 
+### Changed
+- **Session refs in listings** (interface:session-auth-hardening-v0). Rows about other sessions (`memory_get_active_work`, locks and lock conflicts, `blocking_others`, `/dashboard/api/sessions`, the `audit_log` admin action) carry an opaque `session_ref` instead of `session_id`; `recent_signals` rows carry it instead of `from_session`. New session ids end in 16 hex characters instead of 8: treat them as opaque.
+- **`memory_guidelines` `set` and `delete` take `session_id`** and record the caller (`updated_by`). Project rules: a session of that project, one of its admins, or an owner/admin key. Role rules: an owner/admin key. `list`, `get` and `check` are unchanged.
+- **Session connection log.** A session used from a connection that did not start it writes one `auth.session_mismatch` audit row. Nothing is refused. `JUNTO_SESSION_BINDING=off` turns it off.
+
 ### Added
 - **Lost-facts report** (`scripts/fact_loss_report.py`, Tom 2026-12-24). Superseding a learning hides the whole note, including facts that were still right; measured over 160 replaced learnings, about 3 in 10 facts were missing from the replacement. The nightly script checks newly superseded learnings with a local model and writes the missing facts to a report file. It changes nothing in the knowledge base.
 - **Open-conflict flags + typed relations** (SOMem A/B, Tom 2026-12-19, msg_a9ec9a2eb8e3).

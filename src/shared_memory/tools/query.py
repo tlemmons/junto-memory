@@ -33,6 +33,7 @@ from shared_memory.helpers import (
     utc_now,
     utc_now_iso,
 )
+from shared_memory.session_binding import session_ref
 from shared_memory.spec_history import legacy_hidden
 from shared_memory.state import active_sessions, active_signals
 from shared_memory.versioning import version_labels
@@ -939,7 +940,7 @@ async def memory_get_active_work(
             if since_cutoff and info.get("last_activity", "") < since_cutoff:
                 continue
             active_work.append({
-                "session_id": sid,
+                "session_ref": session_ref(sid),
                 "claude_instance": info["claude_instance"],
                 "project": info["project"],
                 "task": info["task"],
@@ -1022,7 +1023,11 @@ async def memory_get_active_work(
             if (active_sessions.get(sig.get("from_session")) or {}).get("project")
             and project_allowed(_me, active_sessions[sig["from_session"]]["project"])
         ]
-    recent_signals = recent_signals[:10]
+    recent_signals = [
+        {**{k: v for k, v in sig.items() if k != "from_session"},
+         "session_ref": session_ref(sig.get("from_session"))}
+        for sig in recent_signals[:10]
+    ]
 
     return json.dumps({
         "currently_active": active_work[:limit],
