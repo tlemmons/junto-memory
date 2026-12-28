@@ -9,6 +9,7 @@ version via `memory_health` (`server_version`).
 ### Changed
 - **Session refs in listings** (interface:session-auth-hardening-v0). Rows about other sessions (`memory_get_active_work`, locks and lock conflicts, `blocking_others`, `/dashboard/api/sessions`, the `audit_log` admin action) carry an opaque `session_ref` instead of `session_id`; `recent_signals` rows carry it instead of `from_session`. New session ids end in 16 hex characters instead of 8: treat them as opaque.
 - **`memory_guidelines` `set` and `delete` take `session_id`** and record the caller (`updated_by`). Project rules: a session of that project, one of its admins, or an owner/admin key. Role rules: an owner/admin key. `list`, `get` and `check` are unchanged.
+- **Work rows and backlog-page sessions use random ids.** The backlog page's read session is `readonly`, and its sessions are not kept across a restart.
 - **Session connection log.** A session used from a connection that did not start it writes one `auth.session_mismatch` audit row. Nothing is refused. `JUNTO_SESSION_BINDING=off` turns it off.
 
 ### Added

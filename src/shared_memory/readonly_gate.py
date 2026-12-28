@@ -104,8 +104,8 @@ def build_call_tool_handler_with_readonly_gate(orig_handler):
 
             session_info = active_sessions.get(args.get("session_id") or "")
             if session_info is None and name not in READONLY_ALLOWED_TOOLS:
-                # Sessionless call (memory_guidelines takes no session_id, or a
-                # bad id): fall back to the request's Bearer key, so a readonly
+                # Sessionless call (memory_guidelines reads need no session_id,
+                # or a bad id): fall back to the request's Bearer key, so a readonly
                 # key can't reach a write tool just by omitting session_id.
                 session_info = _header_key_session()
             if readonly_denied(session_info, name):

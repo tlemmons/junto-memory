@@ -13,6 +13,7 @@ is legitimate today (the inbox plugin and its agent; any reconnect after a
 server restart). JUNTO_SESSION_BINDING=off disables the log.
 """
 
+import asyncio
 import hashlib
 import hmac
 import os
@@ -37,6 +38,19 @@ def session_ref(session_id: Optional[str]) -> Optional[str]:
     if not session_id:
         return None
     return "ref_" + hmac.new(_REF_KEY, session_id.encode(), hashlib.sha256).hexdigest()[:12]
+
+
+def work_doc_id(session_id: str) -> str:
+    """Id of this session's work row. Random, so the row's id says nothing about the session id."""
+    info = active_sessions[session_id]
+    if not info.get("work_id"):
+        info["work_id"] = f"work_{secrets.token_hex(8)}"
+    return info["work_id"]
+
+
+def names_live_session(doc_id: str) -> bool:
+    """True for a doc id that embeds a live session id (work_<sid> rows written before work_doc_id)."""
+    return doc_id.partition("_")[2] in active_sessions
 
 
 def key_fingerprint(api_key: Optional[str]) -> Optional[str]:
@@ -95,21 +109,38 @@ def mismatch_details(session_id: str, transport: Any, tool: Optional[str], verdi
     }
 
 
-def observe(session_id: Any, transport: Any, tool: Optional[str]) -> Optional[str]:
-    """Log a cross-connection use once. Returns the verdict (None = nothing to judge)."""
+def _write(seen: Set[str], session_id: str, args: tuple) -> None:
+    from shared_memory import audit
+    try:
+        audit.log_audit(*args)
+    except Exception as e:  # noqa: BLE001 - telemetry
+        seen.discard(session_id)  # try again on the next call
+        print(f"[MCP] session-binding audit write failed (non-fatal): {e}")
+
+
+def observe(session_id: Any, transport: Any, tool: Optional[str],
+            api_key: Optional[str] = None) -> Optional[str]:
+    """Log a cross-connection use once. Returns the verdict (None = nothing to judge).
+
+    The insert runs in a worker thread: pymongo blocks for its whole selection
+    timeout when Mongo is down, which would stall every agent.
+    """
     if transport is None or not isinstance(session_id, str) or session_id not in active_sessions:
         return None
     from shared_memory.auth import get_header_api_key
-    verdict = classify(session_id, transport, get_header_api_key())
+    verdict = classify(session_id, transport, api_key or get_header_api_key())
     if verdict in ("own", "key"):
         return verdict
     seen = _logged.setdefault(transport, set())
     if session_id not in seen:
         seen.add(session_id)
-        from shared_memory.audit import log_audit
         info = active_sessions[session_id]
-        log_audit("auth.session_mismatch", info.get("claude_instance", "unknown"),
-                  info.get("project", ""), mismatch_details(session_id, transport, tool, verdict))
+        args = ("auth.session_mismatch", info.get("claude_instance", "unknown"),
+                info.get("project", ""), mismatch_details(session_id, transport, tool, verdict))
+        try:
+            asyncio.get_running_loop().run_in_executor(None, _write, seen, session_id, args)
+        except RuntimeError:  # no loop (sync caller)
+            _write(seen, session_id, args)
     return verdict
 
 

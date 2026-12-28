@@ -33,7 +33,7 @@ from shared_memory.helpers import (
     utc_now,
     utc_now_iso,
 )
-from shared_memory.session_binding import session_ref
+from shared_memory.session_binding import names_live_session, session_ref
 from shared_memory.spec_history import legacy_hidden
 from shared_memory.state import active_sessions, active_signals
 from shared_memory.versioning import version_labels
@@ -840,7 +840,7 @@ async def memory_get_by_id(
             try:
                 res = await col.get(include=[])
                 for fid in res["ids"]:
-                    if fid in matches or legacy_hidden(_hist_sess, fid):
+                    if fid in matches or legacy_hidden(_hist_sess, fid) or names_live_session(fid):
                         continue
                     if "_" in doc_id:
                         matched = fid.startswith(doc_id)

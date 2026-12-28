@@ -1,7 +1,9 @@
 """interface:session-auth-hardening-v0: refs in listings, guideline write
 checks, and the log-only cross-connection observer."""
 
+import asyncio
 import json
+import time
 
 import pytest
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -57,6 +59,7 @@ def rows(monkeypatch):
     out = []
     monkeypatch.setattr(auth, "AUTH_ENABLED", True)
     monkeypatch.setattr(audit, "log_audit", lambda *a, **k: out.append(a))
+    monkeypatch.delenv("JUNTO_SESSION_BINDING", raising=False)
     for d in (active_sessions, active_signals, file_locks):
         d.clear()
     active_sessions["junto_memory_aaaa"] = _sess("memory", role="owner", key_fp=sb.key_fingerprint("smk_own"))
@@ -195,15 +198,112 @@ async def test_two_real_connections_log_but_are_served(rows, monkeypatch):
     async with create_connected_server_and_client_session(server) as one, \
             create_connected_server_and_client_session(server) as two:
         res = await one.call_tool("memory_get_locks", args)
+        await _settle()
         assert not res.isError and len(rows) == 1
         await one.call_tool("memory_get_locks", args)
+        await _settle()
         assert len(rows) == 1
         res = await two.call_tool("memory_get_locks", args)
+        await _settle()
         assert not res.isError and len(rows) == 2
         monkeypatch.setenv("JUNTO_SESSION_BINDING", "off")
         async with create_connected_server_and_client_session(server) as three:
             await three.call_tool("memory_get_locks", args)
+        await _settle()
         assert len(rows) == 2
+
+
+async def _settle():
+    await asyncio.sleep(0.05)  # the audit row is written in a worker thread
+
+
+async def test_a_slow_audit_write_never_blocks_and_a_failed_one_is_retried(monkeypatch):
+    calls = []
+
+    def slow_then_fail(*_a, **_k):
+        calls.append(1)
+        time.sleep(0.3)
+        raise RuntimeError("mongo down")
+    monkeypatch.setattr(audit, "log_audit", slow_then_fail)
+    t, t0 = _Transport(), time.monotonic()
+    sb.observe("nimbus_amy_bbbb", t, "x")
+    assert time.monotonic() - t0 < 0.1
+    await asyncio.sleep(0.5)
+    sb.observe("nimbus_amy_bbbb", t, "x")
+    await asyncio.sleep(0.5)
+    assert len(calls) == 2
+
+
+def test_rebind_compares_the_key_it_was_given(rows):
+    assert sb.observe("junto_memory_aaaa", _Transport(), "rebind", "smk_own") == "key"
+    assert sb.observe("junto_memory_aaaa", _Transport(), "rebind", "smk_other") == "unbound"
+    assert len(rows) == 1
+
+
+# ── ids that used to give a session away ──
+
+async def test_get_by_id_prefix_never_reveals_a_live_session(monkeypatch):
+    store = {}
+
+    class Work:
+        name = "shared_work"
+
+        async def upsert(self, ids, documents, metadatas):
+            store[ids[0]] = (documents[0], metadatas[0])
+
+        async def get(self, ids=None, include=None, **_k):
+            hit = [i for i in store if ids is None or i in ids]
+            return {"ids": hit, "documents": [store[i][0] for i in hit], "metadatas": [store[i][1] for i in hit]}
+
+        async def update(self, **_k):
+            pass
+
+    class Chroma:
+        async def list_collections(self):
+            return [Work()]
+
+    async def _chroma():
+        return Chroma()
+
+    async def _work(*_a, **_k):
+        return Work()
+    from shared_memory.tools import lifecycle
+    for m in (lifecycle, query):
+        monkeypatch.setattr(m, "get_chroma", _chroma)
+        monkeypatch.setattr(m, "get_shared_collection", _work)
+    monkeypatch.setattr(query, "get_mongo", lambda: None)
+    victim = "junto_memory_aaaa"
+    await lifecycle.memory_update_work(victim, title="t", status="in_progress")
+    await lifecycle.memory_update_work(victim, title="t2", status="in_progress")
+    assert len(store) == 1 and victim not in next(iter(store))
+    store["work_" + victim] = ("t", {"title": "written before the fix"})
+    out = await query.memory_get_by_id("nimbus_amy_bbbb", "work_junto_memory")
+    assert victim not in out and json.loads(out)["found"] is False
+
+
+def test_backlog_page_sessions_are_random_readonly_and_not_persisted():
+    from shared_memory import backlog_ui, session_persist
+    reader = backlog_ui._reader()
+    writer = backlog_ui._writer({"name": "tom", "via": "key", "role": "owner"}, None)
+    assert reader == backlog_ui._reader() != writer
+    assert active_sessions[reader]["role"] == "readonly"
+    for sid in (reader, writer):
+        assert len(sid.rsplit("_", 1)[1]) == 32
+        assert not session_persist._persistable(active_sessions[sid])
+    assert "web_backlog_reader" not in active_sessions
+
+
+def test_old_fixed_page_sessions_are_not_restored():
+    from shared_memory import session_persist
+
+    class DB(dict):
+        def __missing__(self, _k):
+            return _Col([])
+    col = _Col([])
+    col.rows = [{"_id": "web_backlog_reader", "info": _sess("backlog-web", role="owner")},
+                {"_id": "nimbus_bob_cccc", "info": _sess("bob", "nimbus")}]
+    assert session_persist.restore_once(DB({session_persist.COLLECTION: col})) == 1
+    assert "web_backlog_reader" not in active_sessions and "nimbus_bob_cccc" in active_sessions
 
 
 async def test_a_logging_failure_never_fails_the_call(monkeypatch):

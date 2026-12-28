@@ -17,6 +17,7 @@ attributed to the key's name; comments from here carry author_kind="human".
 
 import json
 import logging
+import secrets
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -25,22 +26,25 @@ from shared_memory.admin_ui import _auth, _lan_only, _tunnel_only
 log = logging.getLogger(__name__)
 
 BACKLOG_HTML = Path(__file__).parent / "backlog.html"
-READER_SESSION = "web_backlog_reader"
+# (via, name) -> this process's session id for it. Random, because a session id
+# carries its session's role; session_persist skips them (`no_persist`).
+_SESSION_IDS: Dict[tuple, str] = {}
 FIELDS = ("title", "description", "priority", "assigned_to", "target_version", "deferred_reason", "tags")
 
 
-def _ensure_session(session_id: str, name: str, role: str, projects, author_kind: str) -> str:
+def _ensure_session(via: str, name: str, role: str, projects, author_kind: str) -> str:
     """Register (or refresh) a principal session for the page's tool calls."""
     from shared_memory.helpers import utc_now_iso
     from shared_memory.state import active_sessions
 
+    session_id = _SESSION_IDS.setdefault((via, name), f"web_backlog_{secrets.token_hex(16)}")
     if session_id not in active_sessions:
         active_sessions[session_id] = {
             "project": "junto", "claude_instance": name, "task": "backlog web page",
             "started": utc_now_iso(), "last_activity": utc_now_iso(),
             "blocked_by": None, "blocked_reason": None, "waiting_for_signal": None,
             "tmux_target": None, "role": role, "allowed_projects": list(projects or []),
-            "is_principal": True, "author_kind": author_kind,
+            "is_principal": True, "no_persist": True, "author_kind": author_kind,
         }
     else:
         # Role/scope can change under a live server (a user's role edited, a key re-scoped).
@@ -50,14 +54,14 @@ def _ensure_session(session_id: str, name: str, role: str, projects, author_kind
 
 
 def _reader() -> str:
-    return _ensure_session(READER_SESSION, "backlog-web", "owner", [], "human")
+    return _ensure_session("reader", "backlog-web", "readonly", [], "human")
 
 
 def _writer(a: Dict[str, Any], request) -> str:
     """The caller's own session: name, role and project scope from _auth (key or login;
     a scoped key or user stays scoped)."""
     name = a.get("name") or "human"
-    return _ensure_session(f"web_backlog_{a.get('via') or 'key'}_{name}", name, a.get("role") or "owner",
+    return _ensure_session(a.get("via") or "key", name, a.get("role") or "owner",
                            a.get("projects") or [], "human")
 
 

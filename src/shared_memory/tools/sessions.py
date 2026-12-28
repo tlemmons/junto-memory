@@ -26,6 +26,7 @@ from shared_memory.helpers import (
     utc_now,
     utc_now_iso,
 )
+from shared_memory.session_binding import work_doc_id
 from shared_memory.state import active_sessions
 
 # Curated "use-when" hints for tools agents commonly miss in deferred-tool-load
@@ -807,6 +808,13 @@ async def memory_start_session(
 
     if _rebound:
         session_id = rebind_session_id
+        # Before the entry (and its key_fp) is replaced below.
+        try:
+            from shared_memory.session_binding import binding_log_enabled, observe
+            if binding_log_enabled() and ctx is not None:
+                observe(session_id, getattr(ctx, "session", None), "memory_start_session(rebind)", api_key)
+        except Exception as _obs_err:  # noqa: BLE001 - telemetry
+            print(f"[MCP] rebind observe failed (non-fatal): {_obs_err}")
     else:
         # Generate session ID
         # 16 hex: the id carries the session's role, so it must not be guessable.
@@ -829,6 +837,7 @@ async def memory_start_session(
         "role": _auth_role,
         "allowed_projects": _auth_projects,
         "key_fp": _key_fp,
+        "work_id": _prev_session.get("work_id") if _rebound else None,
         # Mechanism A: active_sessions is the auth carrier so a principal MUST
         # have an entry, but every session-keyed enumerator (get_active_work,
         # the other_claudes briefing block) filters on this flag.
@@ -1388,7 +1397,7 @@ async def memory_end_session(
 
     # Update work item to completed
     work_collection = await get_shared_collection(chroma, "work")
-    work_id = f"work_{session_id}"
+    work_id = work_doc_id(session_id)
     await work_collection.upsert(
         ids=[work_id],
         documents=[summary],
