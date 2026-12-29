@@ -472,6 +472,12 @@ def register_admin_routes(mcp, get_mongo) -> None:
             body = json.loads(await request.body() or b"{}")
         except ValueError:
             return JSONResponse({"error": "body must be JSON"}, status_code=400)
+        from shared_memory.auth import check_project_access
+        project = body.get("project") if isinstance(body, dict) else None
+        if a["projects"] and not (isinstance(project, str) and project
+                                  and check_project_access(a["projects"], project)):
+            return JSONResponse({"error": "this key or login may only change settings of its own projects"},
+                                status_code=403)
         result = apply_setting(db, f"admin-ui:{a['name']}", body, via=_via(request))
         return JSONResponse(result, status_code=400 if result.get("error") else 200)
 

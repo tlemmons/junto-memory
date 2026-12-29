@@ -78,9 +78,13 @@ def _say(db, item, action, **kw):
 def _age(db, need_id, **delta):
     """Move an answer and its outbox rows into the past."""
     past = utc_now() - timedelta(**delta)
-    db.needs.update_one({"_id": need_id}, {"$set": {"answer.at": past}})
+    db.needs.update_one({"_id": need_id, "answer": {"$ne": None}}, {"$set": {"answer.at": past}})
     db.needs.update_one({"_id": need_id, "approval": {"$ne": None}}, {"$set": {"approval.at": past}})
-    db.needs_outbox.update_many({"need_id": need_id}, {"$set": {"at": past}})
+    db.needs.update_one({"_id": need_id}, {"$set": {"outbox.$[].at": past}})
+
+
+def _outbox(db):
+    return [r for d in db.needs.find({}) for r in d["outbox"]]
 
 
 def _refused(match, fn, *a, **k):
@@ -249,22 +253,25 @@ async def test_a_late_answer_holds_the_batch_only_so_long(db, pushed):
 async def test_a_crash_between_claim_and_insert_sends_once(db, pushed):
     item = _add(db)
     _say(db, item, "done")
-    db.needs_outbox.update_many({}, {"$set": {"message_id": "msg_claimed"}})
+    db.needs.update_many({}, {"$set": {"outbox.$[].message_id": "msg_claimed"}})
     assert await needs.flush_outbox(db) == 1
-    assert db.messages.find_one({})["_id"] == "msg_claimed" and db.needs_outbox.count_documents({}) == 0
+    assert db.messages.find_one({})["_id"] == "msg_claimed" and not _outbox(db)
 
 
 async def test_taking_back_is_silent_until_the_approval_was_sent(db, pushed):
     item = _add(db, "approve")
     _say(db, item, "approve")
     _say(db, item, "hold")
-    assert db.needs_outbox.count_documents({}) == 0
+    assert not _outbox(db)
     _say(db, item, "approve")
     _age(db, item["id"], seconds=61)
     await needs.flush_outbox(db)
+    for silent in ("hold", "unhold", "later", "hold"):   # the notice survives further silent actions
+        _say(db, item, silent, until="2999-01-01")
+        assert [r["action"] for r in _outbox(db)] == ["approval_taken_back"]
+    _say(db, item, "approve")
     _say(db, item, "hold")
-    assert db.messages.find_one({})["obligation"] == "resolved"
-    assert db.needs_outbox.find_one({})["action"] == "approval_taken_back"
+    assert [r["action"] for r in _outbox(db)] == ["approval_taken_back"]
 
 
 async def test_message_resolves_when_every_item_is_dealt_with(db, pushed):
@@ -293,6 +300,52 @@ async def test_each_requester_gets_the_answer(db, pushed):
     needs.close(db, A, item["id"])           # a1 read the item first; b1 still hears
     await needs.flush_outbox(db)
     assert [(p, a) for p, a, _ in pushed] == [("beta", "b1")]
+
+
+async def test_one_requester_cannot_lose_the_others_answer(db, pushed):
+    item = _add(db)
+    needs.join(db, B, item["id"])
+    _say(db, item, "didnt_work", words="no light")
+    needs.resubmit(db, A, item["id"], {"steps": "try again"})
+    _age(db, item["id"], seconds=61)
+    await needs.flush_outbox(db)
+    msg = db.messages.find_one({})
+    assert msg["to_instance"] == "b1" and "no light" in msg["message"]
+
+    item = _add(db, "decide", options=["red", "blue"])
+    needs.join(db, B, item["id"])
+    _say(db, item, "choose", option="red")
+    _refused("already answered", needs.record_answer, db, A, item["id"], "he said blue", "blue")
+
+
+async def test_an_unread_message_stays_open_when_another_requester_closes(db, pushed):
+    for read_by, expected in ([], "open"), (["b1"], "resolved"):
+        db.messages.delete_many({})
+        item = _add(db)
+        needs.join(db, B, item["id"])
+        _say(db, item, "done")
+        _age(db, item["id"], seconds=61)
+        await needs.flush_outbox(db)
+        db.messages.update_one({"to_instance": "b1"}, {"$set": {"read_by": read_by}})
+        needs.close(db, A, item["id"])
+        assert db.messages.find_one({"to_instance": "a1"})["obligation"] == "resolved"
+        assert db.messages.find_one({"to_instance": "b1"})["obligation"] == expected
+
+
+def test_an_old_approve_request_does_not_fit_the_next_round(db):
+    item = _add(db, "approve", steps="run it")
+    _say(db, item, "approve")
+    _age(db, item["id"], seconds=61)
+    needs.use_approval(db, A, item["id"], 1)
+    needs.resubmit(db, A, item["id"], {"steps": "run it"})
+    assert _say(db, item, "approve")["conflict"]
+
+
+def test_agent_words_are_redacted_and_far_dates_refused(db):
+    item = _add(db)
+    needs.record_answer(db, A, item["id"], "key AKIAABCDEFGHIJKLMNOP")
+    assert "AKIA" not in str(needs.load(db, item["id"]))
+    _refused("out of range", _say, db, _add(db), "later", until="9999-12-31T23:59:59-10:00")
 
 
 # ── lists, after, events ──
@@ -331,11 +384,14 @@ def test_signal_reaches_only_sessions_that_opted_in(monkeypatch, sessions):
 def test_renames_follow(db):
     item = _add(db)
     needs.join(db, B, item["id"])
+    _say(db, item, "done")
     needs.rename_agent(db, "alpha", "a1", "alpha", "a2")
     needs.rename_project(db, "alpha", "gamma")
     doc = needs.load(db, item["id"])
     assert doc["project"] == "gamma" and doc["created_by"] == {"agent": "a2", "project": "gamma"}
     assert doc["requesters"] == [{"agent": "a2", "project": "gamma"}, B]
+    needs.rename_agent(db, "beta", "b1", "gamma", "a2")
+    assert len(needs.load(db, item["id"])["requesters"]) == len(_outbox(db)) == 1
     assert needs.get_effective_config(db, "gamma")["needs_enabled"]
 
 
@@ -427,9 +483,33 @@ async def test_read_routes_follow_the_key_scope(db, routes, monkeypatch):
     assert (await one(_Req(key, "GET", query={"id": item["id"]}))).status_code == 404
 
 
-def test_sync_refuses_forged_answers():
-    def op(kind, payload):
-        return {"op_type": kind, "payload": payload, "actor": {}, "ref": {}}
-    assert sync._op_denied(None, op("message.sent", {"need_answers": []}))
-    assert sync._op_denied(None, op("message.status_changed", {"need_answers.0.action": "approve"}))
-    assert not sync._op_denied(None, op("message.sent", {"message": "about need_answers"}))
+def test_sync_cannot_write_or_alter_an_answer(db):
+    db.messages.insert_one({"_id": "msg_real", "need_answers": [{"id": "n"}]})
+    db.messages.insert_one({"_id": "msg_other"})
+
+    def op(kind, payload, doc_id="msg_other"):
+        return sync._forges_need_answer(db, {"op_type": kind, "payload": payload, "ref": {"doc_id": doc_id}})
+    assert op("message.sent", {"need_answers": []})
+    assert op("message.status_changed", {"need_answers.0.action": "approve"})
+    assert op("message.status_changed", {"message": "approved"}, "msg_real")
+    assert not op("message.status_changed", {"status": "received"})
+    assert not op("message.sent", {"message": "about need_answers"})
+
+
+async def test_a_scoped_owner_only_changes_settings_of_its_projects(db, monkeypatch):
+    from shared_memory import admin_ui
+    found = {}
+
+    class Mcp:
+        def custom_route(self, path, methods):
+            return lambda fn: found.setdefault(path, fn)
+    admin_ui.register_admin_routes(Mcp(), lambda: db)
+    monkeypatch.setattr(auth, "validate_api_key", lambda k: {"name": "k", "role": "owner", "projects": ["beta"]})
+
+    async def status(**project):
+        body = {"section": "needs", "key": "needs_approve_enabled", "value": True, **project}
+        req = _Req({"Authorization": "Bearer smk_x"}, body=body)
+        req.headers.get = lambda k: None
+        return (await found["/admin/api/settings"](req)).status_code
+    assert await status(project="alpha") == 403 and await status() == 403
+    assert await status(project="beta") == 200

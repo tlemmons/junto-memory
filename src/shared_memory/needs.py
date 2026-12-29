@@ -5,9 +5,10 @@ Agents file items with the memory_need tool; the human answers over HTTP with
 their own web login (needs_ui.py). Generic, off by default, local to this
 server: never written to op_log, never synced to peers.
 
-  needs         (Mongo, no TTL)  the items. The record is the authority.
-  needs_outbox  (Mongo)          answers waiting to be sent, one row per
-                                 (item, requester); a changed answer replaces it.
+  needs         (Mongo, no TTL)  the items. The record is the authority. Its
+                                 `outbox` holds answers not sent yet, one row per
+                                 requester, written in the same update as the
+                                 answer, so a crash can't lose one.
   needs_events  (Mongo, no TTL)  change log behind events_since.
   notifications/junto/needs      a HINT pushed to needs_signals sessions.
 
@@ -24,7 +25,7 @@ import asyncio
 import logging
 import re
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from shared_memory.audit import log_audit
@@ -147,7 +148,10 @@ def _when(value: Any, name: str) -> datetime:
     dt = parse_timestamp(value) if isinstance(value, str) else None
     if dt is None:
         raise NeedError(f"{name} must be an ISO date or time")
-    return dt
+    try:
+        return dt.astimezone(timezone.utc)
+    except OverflowError:
+        raise NeedError(f"{name} is out of range") from None
 
 
 def _date_text(value: Any, name: str) -> Optional[str]:
@@ -273,7 +277,6 @@ def _ensure_indexes(db) -> None:
         return
     db.needs.create_index([("project", 1), ("state", 1)])
     db.needs.create_index("after.ids")
-    db.needs_outbox.create_index([("project", 1), ("agent", 1)])
     db.needs_events.create_index([("project", 1), ("seq", 1)])
     db.messages.create_index("need_answers.id", sparse=True)
     db.needs_config.create_index("scope", unique=True)
@@ -305,7 +308,7 @@ def _approval_live(doc: Dict[str, Any], now: datetime) -> bool:
 def view(db, doc: Dict[str, Any], full: bool = True) -> Dict[str, Any]:
     """The wire form. `version` goes up on every change; `blocked_by` = the
     `after.ids` not closed yet (a text-only `after` never blocks)."""
-    out = {k: _jsonable(v) for k, v in doc.items() if k not in ("_id", "created_by", "rev")}
+    out = {k: _jsonable(v) for k, v in doc.items() if k not in ("_id", "created_by", "rev", "outbox")}
     out = {"id": doc["_id"], "version": doc["rev"], **out}
     after = doc.get("after") or {}
     out["blocked_by"] = [d["_id"] for d in db.needs.find(
@@ -438,12 +441,19 @@ def add(db, me: Dict[str, str], project: str, kind: Any, raw: Dict[str, Any],
            "fallback": None, "deadline": None, "after": None, "group": None, "links": [],
            "stops_work": False, **fields,
            "dedup_key": dedup_key, "state": "waiting", "result": None, "snooze_until": None,
-           "answer": None, "approval": None, "text_version": 1, "rev": 1, "created": now, "updated": now}
+           "answer": None, "approval": None, "outbox": [], "text_version": 1, "rev": 1, "created": now, "updated": now}
     doc["history"] = [_entry(_who(me), "agent", "add")(doc)]
     db.needs.insert_one(doc)
     _emit(db, doc)
     out = {"joined": False, "item": view(db, doc), "similar": similar(db, project, doc["title"], doc["_id"])}
     return _with_redaction(out, found)
+
+
+def _agent_words(words: Any, session_id: Optional[str], required: Optional[str] = None) -> Optional[str]:
+    """An agent's free text, checked and redacted. `required` names it in the error."""
+    fields = {"words": _text(words, required or "words", required=bool(required))}
+    redact_item(fields, session_id)
+    return fields["words"]
 
 
 def _with_redaction(out: Dict[str, Any], found: Dict[str, int]) -> Dict[str, Any]:
@@ -488,12 +498,11 @@ def update(db, me: Dict[str, str], need_id: str, raw: Dict[str, Any],
         if doc.get("approval"):
             if doc["approval"].get("used_at"):
                 raise NeedError("this approval was already used; resubmit the item for the next step")
-            out.update(approval=None, answer=None, state="waiting")
+            out.update(approval=None, answer=None, state="waiting", outbox=_drop_unsent(doc, me))
         return out
     new = _mutate(db, need_id, change, _entry(_who(me), "agent", "update"))
     if doc.get("approval") and not new.get("approval"):
-        _drop_unsent(db, new)
-    _settle(db, need_id, _who(me))
+        _settle(db, need_id, _who(me), ack=me)
     return _with_redaction({"item": view(db, new)}, found)
 
 
@@ -513,14 +522,18 @@ def resubmit(db, me: Dict[str, str], need_id: str, raw: Dict[str, Any],
         _require_requester(doc, me)
         if doc["state"] != "with_agent":
             raise NeedError(f"resubmit is for an item that is with the agent; {need_id} is {doc['state']}")
-        return {**_edit(doc, fields), "state": "waiting", "approval": None, "answer": None, "snooze_until": None}
+        # Always a new version: an old approve request must not fit the new round.
+        return {**fields, "text_version": doc["text_version"] + 1, "state": "waiting", "approval": None,
+                "answer": None, "snooze_until": None, "outbox": _drop_unsent(doc, me)}
     new = _mutate(db, need_id, change, _entry(_who(me), "agent", "resubmit"))
-    _drop_unsent(db, new)
-    _settle(db, need_id, _who(me))
+    _settle(db, need_id, _who(me), ack=me)
     return _with_redaction({"item": view(db, new)}, found)
 
 
-def close(db, me: Dict[str, str], need_id: str, words: Optional[str] = None) -> Dict[str, Any]:
+def close(db, me: Dict[str, str], need_id: str, words: Optional[str] = None,
+          session_id: Optional[str] = None) -> Dict[str, Any]:
+    words = _agent_words(words, session_id)
+
     def change(doc):
         _require_requester(doc, me)
         if doc["state"] == "closed":
@@ -529,29 +542,33 @@ def close(db, me: Dict[str, str], need_id: str, words: Optional[str] = None) -> 
             raise NeedError(f"{need_id} is {doc['state']}: the human hasn't answered. Use withdraw if you no "
                             "longer need it, or record_answer if they answered in chat")
         action = (doc.get("answer") or {}).get("action")
-        return {"state": "closed", "result": "answered" if action in ("choose", "answer") else "done"}
+        return {"state": "closed", "result": "answered" if action in ("choose", "answer") else "done",
+                "outbox": _drop_unsent(doc, me)}
     new = _mutate(db, need_id, change, _entry(_who(me), "agent", "close", words))
-    _drop_unsent(db, new, me)
     _settle(db, need_id, _who(me), ack=me)
     return {"item": view(db, new)}
 
 
-def withdraw(db, me: Dict[str, str], need_id: str, reason: Any) -> Dict[str, Any]:
-    reason = _text(reason, "reason (words)", required=True)
+def withdraw(db, me: Dict[str, str], need_id: str, reason: Any,
+             session_id: Optional[str] = None) -> Dict[str, Any]:
+    reason = _agent_words(reason, session_id, "reason (words)")
 
     def change(doc):
         _require_requester(doc, me)
         _require_open(doc)
         rest = [r for r in doc["requesters"] if r != me]
         # Others still need it: only this agent leaves.
-        return {"requesters": rest} if rest else {"state": "closed", "result": "withdrawn", "approval": None}
+        out = {"requesters": rest} if rest else {"state": "closed", "result": "withdrawn", "approval": None}
+        return {**out, "outbox": _drop_unsent(doc, me)}
     new = _mutate(db, need_id, change, _entry(_who(me), "agent", "withdraw", reason))
-    _drop_unsent(db, new, me)
     _settle(db, need_id, _who(me), ack=me)
     return {"item": view(db, new)}
 
 
-def fallback_taken(db, me: Dict[str, str], need_id: str, words: Optional[str] = None) -> Dict[str, Any]:
+def fallback_taken(db, me: Dict[str, str], need_id: str, words: Optional[str] = None,
+                   session_id: Optional[str] = None) -> Dict[str, Any]:
+    words = _agent_words(words, session_id)
+
     def change(doc):
         _require_requester(doc, me)
         _require_open(doc)
@@ -567,9 +584,10 @@ def fallback_taken(db, me: Dict[str, str], need_id: str, words: Optional[str] = 
     return {"item": view(db, _mutate(db, need_id, change, _entry(_who(me), "agent", "fallback_taken", words)))}
 
 
-def record_answer(db, me: Dict[str, str], need_id: str, words: Any, option: Any = None) -> Dict[str, Any]:
+def record_answer(db, me: Dict[str, str], need_id: str, words: Any, option: Any = None,
+                  session_id: Optional[str] = None) -> Dict[str, Any]:
     """An outcome the human gave in chat, written down by an agent. Never human authority."""
-    words = _text(words, "words", required=True)
+    words = _agent_words(words, session_id, "words")
     option = _line(option, "option")
 
     def change(doc):
@@ -579,11 +597,14 @@ def record_answer(db, me: Dict[str, str], need_id: str, words: Any, option: Any 
             raise NeedError("only the human can answer an approve item, in the app")
         if doc["state"] == "held":
             raise NeedError(f"{need_id} is on hold; only the human lifts that")
-        return {"state": "with_agent", "snooze_until": None,
-                "answer": {"action": "answer", "words": words, "option": option, "by": _who(me),
-                           "by_kind": "agent", "at": utc_now(), "text_version": doc["text_version"]}}
+        if (doc.get("answer") or {}).get("by_kind") == "human":
+            raise NeedError("the human already answered this in the app; read the item")
+        answer = {"action": "answer", "words": words, "option": option, "by": _who(me),
+                  "by_kind": "agent", "at": utc_now(), "text_version": doc["text_version"]}
+        return {"state": "with_agent", "snooze_until": None, "answer": answer,
+                "outbox": [r for r in doc["outbox"] if r["message_id"]]
+                + [_row(doc, r, answer) for r in doc["requesters"] if r != me]}
     new = _mutate(db, need_id, change, _entry(_who(me), "agent", "record_answer", words, option=option))
-    _queue(db, new, skip=me)
     return {"item": view(db, new)}
 
 
@@ -611,13 +632,12 @@ def use_approval(db, me: Dict[str, str], need_id: str, text_version: Any) -> Dic
         if wait > 0:
             raise NeedError(f"the human can still correct this answer; retry in {int(wait) + 1} s",
                             retry_after_seconds=int(wait) + 1)
-        return {"approval": {**a, "used_at": now, "used_by": _who(me)}}
+        return {"approval": {**a, "used_at": now, "used_by": _who(me)}, "outbox": _drop_unsent(doc, me)}
     new = _mutate(db, need_id, change, _entry(_who(me), "agent", "use_approval"))
     a = new["approval"]
     log_audit("needs.approval_used", actor=_who(me), project=new["project"],
               details={"id": need_id, "text_version": a["text_version"], "approved_by": a["by"]})
-    _drop_unsent(db, new)
-    _settle(db, need_id, _who(me))
+    _settle(db, need_id, _who(me), ack=me)
     return {"approved": True, "id": need_id, "title": new["title"], "steps": new.get("steps"),
             "approved_by": a["by"], "approved_at": _iso(a["at"]), "text_version": a["text_version"],
             "conditions": a.get("words"),
@@ -644,18 +664,20 @@ def human_answer(db, name: str, need_id: str, body: Dict[str, Any]) -> Dict[str,
         until = _when(body.get("until"), "until")
         if until <= utc_now():
             raise NeedError("until must be in the future")
-    before: Dict[str, Any] = {}
 
     def change(doc):
-        before.clear()
-        before.update(doc)
+        out = decide(doc)
+        return {**out, "outbox": _outbox_after(doc, action, out.get("answer"))}
+
+    def decide(doc):
         if doc["text_version"] != version:
             raise NeedError("the item changed since you opened it", conflict=True)
         kinds = HUMAN_ACTIONS[action]
         if kinds and doc["kind"] not in kinds:
             raise NeedError(f"{action} doesn't apply to a {doc['kind']} item")
         if action == "reopen":
-            return {"state": "waiting", "result": None, "snooze_until": None, "answer": None, "approval": None}
+            return {"state": "waiting", "result": None, "snooze_until": None, "answer": None, "approval": None,
+                    "text_version": doc["text_version"] + 1}
         _require_open(doc)
         if action == "unhold":
             if doc["state"] != "held":
@@ -693,43 +715,46 @@ def human_answer(db, name: str, need_id: str, body: Dict[str, Any]) -> Dict[str,
         raise
     log_audit("needs.answer", actor=name, project=new["project"],
               details={"id": need_id, "action": action, "text_version": version})
-    had_live_approval = bool(before.get("approval")) and not before["approval"].get("used_at")
-    sent = _drop_unsent(db, new)
     _settle(db, need_id, name)
-    if action in SENDS_MESSAGE:
-        _queue(db, new)
-    elif had_live_approval and sent:
-        # The agent was already told "approved": it must hear that this is off.
-        _queue(db, new, action="approval_taken_back")
     return {"ok": True, "item": view(db, new)}
 
 
 # ── answers back to the agents ──
 
-def _queue(db, doc: Dict[str, Any], action: Optional[str] = None, skip: Optional[Dict[str, str]] = None) -> None:
-    """One outbox row per requester; a newer answer to the same item replaces the row."""
-    ans = doc.get("answer") or {}
-    now = utc_now()
-    for r in doc["requesters"]:
-        if r == skip:
-            continue
-        _id = f"{doc['_id']}|{r['project']}|{r['agent']}"
-        db.needs_outbox.replace_one({"_id": _id}, {
-            "_id": _id, "need_id": doc["_id"], "agent": r["agent"], "project": r["project"],
-            "need_project": doc["project"], "kind": doc["kind"], "title": doc["title"],
-            "action": action or ans.get("action"), "words": None if action else ans.get("words"),
-            "option": None if action else ans.get("option"),
-            "by": ans.get("by"), "by_kind": "human" if action else ans.get("by_kind"),
-            "text_version": doc["text_version"], "at": now, "message_id": None}, upsert=True)
+def _row(doc: Dict[str, Any], to: Dict[str, str], answer: Optional[Dict[str, Any]],
+         told_approved: bool = False) -> Dict[str, Any]:
+    """One outbox row. No answer = the notice that a sent approval is off.
+
+    `told_approved`: this requester was sent an approval that no longer holds, so
+    whatever replaces this row before it is sent must still tell them."""
+    a = answer or {"action": "approval_taken_back", "by_kind": "human"}
+    return {"rid": uuid.uuid4().hex, "agent": to["agent"], "project": to["project"],
+            "title": doc["title"], "action": a["action"], "words": a.get("words"), "option": a.get("option"),
+            "by": a.get("by"), "by_kind": a["by_kind"], "text_version": doc["text_version"],
+            "told_approved": told_approved, "at": utc_now(), "message_id": None}
 
 
-def _drop_unsent(db, doc: Dict[str, Any], only: Optional[Dict[str, str]] = None) -> bool:
-    """Cancel answers not sent yet. True when there was nothing left to cancel
-    (the answer already went out, or none was queued)."""
-    q: Dict[str, Any] = {"need_id": doc["_id"], "message_id": None}
-    if only:
-        q.update(agent=only["agent"], project=only["project"])
-    return db.needs_outbox.delete_many(q).deleted_count == 0
+def _outbox_after(doc: Dict[str, Any], action: str, answer: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The outbox after a human action. A new answer replaces an unsent one; a
+    silent action (hold, later, reopen) removes it, unless an approval already
+    went out: then the requester is told it is off."""
+    out = [r for r in doc["outbox"] if r["message_id"]]   # being sent right now
+    unsent = {(r["agent"], r["project"]): r for r in doc["outbox"] if not r["message_id"]}
+    for to in doc["requesters"]:
+        old = unsent.get((to["agent"], to["project"]))
+        live = bool(doc.get("approval")) and not doc["approval"].get("used_at")
+        told = (live and not (old and old["action"] == "approve")) or bool(old and old["told_approved"])
+        if action in SENDS_MESSAGE:
+            out.append(_row(doc, to, answer, told))
+        elif told:
+            out.append(_row(doc, to, None, True))
+    return out
+
+
+def _drop_unsent(doc: Dict[str, Any], me: Dict[str, str]) -> List[Dict[str, Any]]:
+    """The outbox without `me`'s unsent rows: they acted on the item, so they know."""
+    return [r for r in doc["outbox"]
+            if r["message_id"] or {"agent": r["agent"], "project": r["project"]} != me]
 
 
 _NEXT_STEP = {
@@ -741,8 +766,7 @@ _NEXT_STEP = {
                "the step. This message is not the approval.",
     "ask_back": "Answer with memory_need(action=\"resubmit\", steps=...).",
     "not_doing": "Don't do it and don't ask again. memory_need(action=\"close\") clears this message.",
-    "approval_taken_back": "The approval is withdrawn. Do NOT take the step. Then mark this message "
-                           "resolved (memory_update_message_status).",
+    "approval_taken_back": "The approval is withdrawn. Do NOT take the step.",
 }
 
 
@@ -758,7 +782,8 @@ def _message_doc(agent: str, project: str, rows: List[Dict[str, Any]], message_i
         lines.append(_NEXT_STEP.get(r["action"], ""))
         parts.append("\n".join(lines))
     head = ("Answers from the needs list. The item is the authority: "
-            "memory_need(action=\"get\", id=...). Don't reply to this message.")
+            "memory_need(action=\"get\", id=...). Don't reply to this message. If nothing is left for you "
+            "to do, mark it resolved (memory_update_message_status).")
     subject = (f"Needs: {rows[0]['action']}: {rows[0]['title']}" if len(rows) == 1
                else f"Needs: {len(rows)} answers")
     return {
@@ -783,21 +808,20 @@ def _message_doc(agent: str, project: str, rows: List[Dict[str, Any]], message_i
 def _settle(db, need_id: str, by: str, ack: Optional[Dict[str, str]] = None) -> None:
     """Resolve answer messages none of whose items still wait for their agent.
 
-    An answer is settled when its agent acknowledged it (`ack`: close/withdraw),
-    or when the item left with_agent or its approval was used. A not_doing item
-    is closed from the start, so only the acknowledgement settles it."""
+    An answer is settled when its recipient acted on the item (`ack`), or when
+    the recipient has read it and the item has moved on since. A not_doing item is
+    closed from the start, so only the recipient's own action settles it."""
     from shared_memory import task_events
     from shared_memory.tools.messaging import _set_action_message_expiry
 
-    def settled(answer, acked):
+    def settled(m, answer, acked):
         if answer["id"] in acked:
             return True
         d = load(db, answer["id"])
         if d is None:
             return True
-        if d["state"] == "closed":
-            return answer["action"] != "not_doing"
-        return d["state"] != "with_agent" or bool((d.get("approval") or {}).get("used_at"))
+        return (d["state"] != "with_agent" and answer["action"] != "not_doing"
+                and m["to_instance"] in (m.get("read_by") or []))
 
     try:
         for m in list(db.messages.find({"need_answers.id": need_id, "obligation": {"$in": ["open", "responded"]}})):
@@ -805,7 +829,7 @@ def _settle(db, need_id: str, by: str, ack: Optional[Dict[str, str]] = None) -> 
             if ack == {"agent": m["to_instance"], "project": m["to_project"]} and need_id not in acked:
                 acked.add(need_id)
                 db.messages.update_one({"_id": m["_id"]}, {"$addToSet": {"needs_acked": need_id}})
-            if all(settled(a, acked) for a in m["need_answers"]):
+            if all(settled(m, a, acked) for a in m["need_answers"]):
                 now = utc_now()
                 db.messages.update_one({"_id": m["_id"]}, {"$set": {
                     "obligation": "resolved", "responded_at": now, "resolved_at": now}})
@@ -826,27 +850,31 @@ async def flush_outbox(db) -> int:
     now = utc_now()
     ripe = now - timedelta(seconds=COLLECT_SECONDS)
     groups: Dict[tuple, List[Dict[str, Any]]] = {}
-    for row in db.needs_outbox.find({}).sort("at", 1):
-        groups.setdefault((row["project"], row["agent"], row.get("message_id")), []).append(row)
+    for d in db.needs.find({"outbox.0": {"$exists": True}}):
+        for row in d["outbox"]:
+            groups.setdefault((row["project"], row["agent"], row["message_id"]), []).append(
+                {**row, "need_id": d["_id"], "kind": d["kind"]})
     sent = 0
     for (project, agent, message_id), rows in groups.items():
         try:
+            rows.sort(key=lambda r: r["at"])
             if message_id is None:
                 ready = [r for r in rows if _utc(r["at"]) <= ripe]
                 oldest = _utc(rows[0]["at"])
                 if not ready or (len(ready) < len(rows) and oldest > now - timedelta(seconds=COLLECT_MAX_SECONDS)):
                     continue
                 message_id = f"msg_{uuid.uuid4().hex[:12]}"
-                rows = [r for r in ready if db.needs_outbox.update_one(
-                    {"_id": r["_id"], "at": r["at"], "message_id": None},
-                    {"$set": {"message_id": message_id}}).modified_count]
+                # By row id: an answer changed while an earlier push was awaited is left alone.
+                rows = [r for r in ready if db.needs.update_one(
+                    {"_id": r["need_id"], "outbox": {"$elemMatch": {"rid": r["rid"], "message_id": None}}},
+                    {"$set": {"outbox.$.message_id": message_id}}).modified_count]
                 if not rows:
                     continue
             doc = _message_doc(agent, project, rows, message_id)
             fresh = db.messages.find_one({"_id": message_id}, {"_id": 1}) is None
             if fresh:
                 db.messages.insert_one(doc)
-            db.needs_outbox.delete_many({"message_id": message_id})
+            db.needs.update_many({"outbox.message_id": message_id}, {"$pull": {"outbox": {"message_id": message_id}}})
             if fresh:
                 sent += 1
                 await _notify_inbox_for_send(project, agent, _build_announce_packet(doc))
@@ -865,13 +893,13 @@ def expire_approvals(db) -> int:
             a = doc.get("approval")
             if doc["state"] != "with_agent" or not a or a.get("used_at") or _approval_live(doc, utc_now()):
                 return None
-            return {"state": "waiting", "approval": None, "answer": None}
+            return {"state": "waiting", "approval": None, "answer": None,
+                    "outbox": _drop_unsent(doc, doc["created_by"])}
         try:
-            new = _mutate(db, d["_id"], change, _entry("junto", "agent", "approval_expired"))
+            _mutate(db, d["_id"], change, _entry("junto", "agent", "approval_expired"))
         except NeedError as e:
             log.warning("needs: expiring %s: %s", d["_id"], e)
             continue
-        _drop_unsent(db, new)
         _settle(db, d["_id"], "junto")
         n += 1
     return n
@@ -965,28 +993,34 @@ def events_since(db, project: str, cursor: Optional[str] = None, limit: int = 10
 
 # ── renames (tools/rename.py) ──
 
+def _renamed(rows: List[Dict[str, Any]], change: Callable[[Dict[str, str]], Dict[str, str]]) -> List[Dict[str, Any]]:
+    """Rows with their agent/project changed; two that become the same agent keep the newest."""
+    out: Dict[tuple, Dict[str, Any]] = {}
+    for r in rows:
+        r = {**r, **change({"agent": r["agent"], "project": r["project"]})}
+        out[(r["agent"], r["project"], r.get("message_id"))] = r
+    return list(out.values())
+
+
+def _rename(db, query: Dict[str, Any], change: Callable[[Dict[str, str]], Dict[str, str]]) -> int:
+    n = 0
+    for d in list(db.needs.find(query)):
+        n += db.needs.update_one({"_id": d["_id"]}, {"$set": {
+            "requesters": _renamed(d["requesters"], change), "created_by": change(d["created_by"]),
+            "outbox": _renamed(d["outbox"], change)}, "$inc": {"rev": 1}}).modified_count
+    return n
+
+
 def rename_agent(db, from_project: str, from_agent: str, to_project: str, to_agent: str) -> int:
     old, new = {"agent": from_agent, "project": from_project}, {"agent": to_agent, "project": to_project}
-    n = 0
-    for d in list(db.needs.find({"$or": [{"requesters": old}, {"created_by": old}]})):
-        reqs = [r for i, r in enumerate(new if r == old else r for r in d["requesters"])
-                if r not in [new if x == old else x for x in d["requesters"][:i]]]
-        n += db.needs.update_one({"_id": d["_id"]}, {
-            "$set": {"requesters": reqs, "created_by": new if d["created_by"] == old else d["created_by"]},
-            "$inc": {"rev": 1}}).modified_count
-    db.needs_outbox.update_many({"agent": from_agent, "project": from_project},
-                                {"$set": {"agent": to_agent, "project": to_project}})
-    return n
+    return _rename(db, {"$or": [{"requesters": old}, {"created_by": old}]}, lambda a: new if a == old else a)
 
 
 def rename_project(db, from_project: str, to_project: str) -> int:
     n = db.needs.update_many({"project": from_project},
                              {"$set": {"project": to_project}, "$inc": {"rev": 1}}).modified_count
-    db.needs.update_many({"requesters.project": from_project},
-                         {"$set": {"requesters.$[r].project": to_project}},
-                         array_filters=[{"r.project": from_project}])
-    db.needs.update_many({"created_by.project": from_project}, {"$set": {"created_by.project": to_project}})
-    db.needs_outbox.update_many({"project": from_project}, {"$set": {"project": to_project}})
+    _rename(db, {"$or": [{"requesters.project": from_project}, {"created_by.project": from_project}]},
+            lambda a: {**a, "project": to_project} if a["project"] == from_project else a)
     db.needs_events.update_many({"project": from_project}, {"$set": {"project": to_project}})
     if not db.needs_config.find_one({"scope": to_project}):
         db.needs_config.update_one({"scope": from_project}, {"$set": {"scope": to_project}})

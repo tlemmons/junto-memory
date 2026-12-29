@@ -150,13 +150,13 @@ async def memory_need(
             elif action == "resubmit":
                 out = needs.resubmit(db, me, id, raw, session_id)
             elif action == "close":
-                out = needs.close(db, me, id, words)
+                out = needs.close(db, me, id, words, session_id)
             elif action == "withdraw":
-                out = needs.withdraw(db, me, id, words)
+                out = needs.withdraw(db, me, id, words, session_id)
             elif action == "fallback_taken":
-                out = needs.fallback_taken(db, me, id, words)
+                out = needs.fallback_taken(db, me, id, words, session_id)
             elif action == "record_answer":
-                out = needs.record_answer(db, me, id, words, option)
+                out = needs.record_answer(db, me, id, words, option, session_id)
             else:
                 out = needs.use_approval(db, me, id, text_version)
     except needs.NeedError as e:
