@@ -336,6 +336,8 @@ def _message_entry(doc: Dict[str, Any]) -> Dict[str, Any]:
         entry["reply_to"] = doc["reply_to"]
     if doc.get("in_response_to"):
         entry["in_response_to"] = doc["in_response_to"]
+    if doc.get("need_answers"):
+        entry["need_answers"] = doc["need_answers"]
     _add_lane_fields(entry)
     return entry
 
@@ -1513,6 +1515,8 @@ async def memory_get_messages(
             entry["reply_to"] = doc["reply_to"]
         if doc.get("in_response_to"):
             entry["in_response_to"] = doc["in_response_to"]
+        if doc.get("need_answers"):
+            entry["need_answers"] = doc["need_answers"]
         _add_lane_fields(entry)
         messages.append(entry)
 
@@ -2284,6 +2288,8 @@ def _format_inbox_message(doc: Dict[str, Any]) -> Dict[str, Any]:
         entry["reply_to"] = doc["reply_to"]
     if doc.get("in_response_to"):
         entry["in_response_to"] = doc["in_response_to"]
+    if doc.get("need_answers"):
+        entry["need_answers"] = doc["need_answers"]
     _add_lane_fields(entry)
     return entry
 
@@ -2517,6 +2523,9 @@ def _build_announce_packet(msg_doc, promoted: bool = False):
         # interface:human-authored-v0: true = the human's own words; null = not stated.
         "human_authored": msg_doc.get("human_authored"),
     }
+    # interface:needs-list-v0 section 5: set only by needs.py, absent otherwise.
+    if msg_doc.get("need_answers"):
+        packet["need_answers"] = msg_doc["need_answers"]
     if mode == "inject":
         packet["body"] = msg_doc.get("message")
     return packet

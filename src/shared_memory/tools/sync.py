@@ -143,6 +143,18 @@ def _op_denied(session_info: Optional[Dict[str, Any]], op: Dict[str, Any]) -> bo
     return not project_allowed(session_info, payload.get("project"))
 
 
+def _forges_need_answer(db, op: Dict[str, Any]) -> bool:
+    """True when a message op would write or alter an answer from the needs list.
+
+    Those are local to each server; only needs.py writes them."""
+    if not op["op_type"].startswith("message."):
+        return False
+    if any(str(k).startswith(("need_answers", "needs_acked")) for k in op["payload"]):
+        return True
+    return op["op_type"] == "message.status_changed" and db.messages.find_one(
+        {"_id": op["ref"]["doc_id"], "need_answers": {"$exists": True}}, {"_id": 1}) is not None
+
+
 def _mask_sessions(value: Any, key: str = "") -> Any:
     """Copy of `value` with session ids replaced by their session_ref.
 
@@ -489,6 +501,15 @@ async def _push_ops(
                 "op_id": op["_id"],
                 "disposition": "rejected",
                 "reason": "tenant isolation: op is outside this API key's projects",
+            })
+            rejected_count += 1
+            continue
+
+        if _forges_need_answer(db, op):
+            results.append({
+                "op_id": op["_id"],
+                "disposition": "rejected",
+                "reason": "answers from the needs list are not replicated",
             })
             rejected_count += 1
             continue

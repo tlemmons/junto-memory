@@ -24,6 +24,7 @@ import uuid
 from datetime import datetime, timedelta
 from typing import Optional
 
+from shared_memory import needs
 from shared_memory.app import mcp
 from shared_memory.clients import get_mongo
 from shared_memory.config import (
@@ -427,6 +428,14 @@ async def _scanner_loop():
             raise
         except Exception as e:
             log.error("scheduler: loop error: %s", e)
+        try:
+            db = get_mongo()
+            if db is not None:
+                await needs.tick(db)  # answers to agents, expired approvals
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            log.error("scheduler: needs tick error: %s", e)
         await asyncio.sleep(SCANNER_TICK_SECONDS)
 
 
