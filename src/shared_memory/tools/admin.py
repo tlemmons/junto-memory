@@ -12,6 +12,7 @@ from shared_memory.auth import (
     ROLES,
     create_api_key,
     list_api_keys,
+    project_allowed,
     require_auth,
     revoke_api_key,
     scoped_projects,
@@ -358,10 +359,11 @@ async def memory_admin(
         query = {}
         if event_type:
             query["event_type"] = event_type
-        scoped = scoped_projects(session_info)
-        if scoped is not None:  # rows with no project are server-wide: not for a scoped key
-            query["project"] = {"$in": sorted(
-                {p.lower().replace("-", "_").replace(" ", "_") for p in scoped} | set(scoped))}
+        if scoped_projects(session_info) is not None:
+            # Rows store the project as each writer spelled it. Rows with no
+            # project are server-wide: not for a scoped key.
+            query["project"] = {"$in": [p for p in db.audit_log.distinct("project")
+                                        if p and project_allowed(session_info, p)]}
 
         entries = list(
             db.audit_log.find(query, {"_id": 0})

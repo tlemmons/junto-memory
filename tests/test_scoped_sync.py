@@ -146,20 +146,23 @@ async def test_unscoped_pull_is_unchanged(db):
     (_op(1, "proj_alpha", "spec.updated", project="beta"), True),
     (_op(1, "spec_history"), True),
     (_op(1, "messages"), True),
+    (_op(1, "proj_Alpha"), True),                                          # would fork proj_alpha
+    (_op(1, "proj_"), True),
+    (_op(1, "shared_work", "store.created", actor="beta"), True),          # labelled as beta's
+    (_op(1, "proj_alpha", project=["alpha"]), True),
+    (_op(1, "messages", "message.sent", from_project="alpha", to_project="beta", sent_by_human=True), True),
     (_op(1, "messages", "message.sent", from_project="alpha", to_project="beta"), False),
     (_op(1, "proj_alpha", "message.sent", from_project="beta", to_project="alpha"), True),
     (_op(1, "messages", "message.sent", to_project="alpha"), True),
     (_op(1, "messages", "message.status_changed", status="done"), True),   # unknown message
-    (_op(2, "messages", "message.status_changed", status="done"), False),
+    (_op(2, "messages", "message.status_changed", status="done"), True),   # sets any field
     (_op(2, "messages", "message.status_changed", from_project="beta"), True),
     (_op(3, "messages", "message.status_changed", status="done"), True),
 ])
 def test_push_scope_decision(db, op, denied):
-    db["messages"] = _Coll([{"_id": "d2", "to_project": "alpha", "from_project": "beta"},
-                            {"_id": "d3", "to_project": "beta", "from_project": "beta"}])
-    assert sync_tool._op_denied(db, active_sessions["s-sync-scoped"], op) is denied
-    assert sync_tool._op_denied(db, active_sessions["s-sync-open"], op) is False
-    assert sync_tool._op_denied(db, None, op) is False
+    assert sync_tool._op_denied(active_sessions["s-sync-scoped"], op) is denied
+    assert sync_tool._op_denied(active_sessions["s-sync-open"], op) is False
+    assert sync_tool._op_denied(None, op) is False
 
 
 @pytest.mark.asyncio
@@ -186,7 +189,49 @@ async def test_push_tool_rejects_before_applying(db, monkeypatch):
 @pytest.mark.asyncio
 async def test_audit_log_shows_only_scoped_projects(db):
     db["audit_log"] = _Coll([{"timestamp": n, "event_type": "spec.updated", "project": p}
-                             for n, p in enumerate(["alpha", "beta", ""])])
-    for sid, want in (("s-sync-scoped", ["alpha"]), ("s-sync-open", ["", "beta", "alpha"])):
+                             for n, p in enumerate(["Alpha", "beta", ""])])
+    for sid, want in (("s-sync-scoped", ["Alpha"]), ("s-sync-open", ["", "beta", "Alpha"])):
         out = json.loads(await admin.memory_admin(sid, "audit_log"))
         assert [e["project"] for e in out["entries"]] == want
+
+
+def test_push_refuses_a_legacy_history_row(db):
+    op = _op(1, "shared_context", "spec.updated", project="alpha")
+    op["ref"]["doc_id"] = "spec_history_api_x_1_0_0"
+    assert sync_tool._op_denied(active_sessions["s-sync-scoped"], op) is True
+
+
+@pytest.mark.asyncio
+async def test_pull_masks_session_ids_for_scoped_keys_only(db):
+    row = _op(1, "shared_patterns", actor="beta", from_session="gone_beta_0123456789abcdef",
+              archived_by="s-sync-open", content="text")
+    row["actor"]["session_id"] = "s-sync-open"
+    db[op_log.OPLOG_COLLECTION] = _Coll([row])
+    raw = await sync_tool.memory_sync_pull("s-sync-scoped")
+    assert "s-sync-open" not in raw and "gone_beta" not in raw
+    assert json.loads(raw)["ops"][0]["payload"]["content"] == "text"
+    assert (await _pull("s-sync-open"))["ops"][0]["actor"]["session_id"] == "s-sync-open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tool,args", [
+    ("memory_batch_backlog", {"action": "update", "items": [{"item_id": "spec_history_x_1_0_0"}]}),
+    ("memory_sync_pull", {"projects": ["beta"]}),
+])
+@pytest.mark.parametrize("as_text", [False, True])
+async def test_list_sent_as_json_text_is_checked_too(db, tool, args, as_text):
+    """FastMCP decodes JSON text after the wrapper ran: the wrapper must see the same list."""
+    import shared_memory.tools  # noqa: F401  (registers the tools)
+    from mcp import types as T
+    from shared_memory.project_scope import build_call_tool_handler_with_project_scope
+
+    reached = []
+
+    async def inner(req):
+        reached.append(req)
+    if as_text:
+        args = {k: json.dumps(v) if isinstance(v, list) else v for k, v in args.items()}
+    out = await build_call_tool_handler_with_project_scope(inner)(T.CallToolRequest(
+        method="tools/call",
+        params=T.CallToolRequestParams(name=tool, arguments={"session_id": "s-sync-scoped", **args})))
+    assert not reached and out.root.isError

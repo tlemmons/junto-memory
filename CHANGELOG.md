@@ -7,7 +7,8 @@ version via `memory_health` (`server_version`).
 ## [Unreleased]
 
 ### Security
-- **Replication and the audit log follow a scoped key's projects** (interface:project-scope-enforcement-v0 R11). Affects only a key that is both admin/owner tier and limited to projects. `memory_sync_pull` returns ops that land in those projects or in shared data; `memory_sync_push` rejects ops outside them, and messages sent in another project's name; the `audit_log` admin action shows those projects' rows only.
+- **Lists sent as JSON text get the same project check as real lists** (interface:project-scope-enforcement-v0 R1, R8). The MCP library decodes such text after the check ran, so a project-scoped key of any role could name another project's rows, or an old spec-history row, inside a list argument.
+- **Replication and the audit log follow a scoped key's projects** (R11). Affects only a key that is both admin/owner tier and limited to projects. `memory_sync_pull` returns ops that land in those projects or in shared data, with session ids replaced by `session_ref`. `memory_sync_push` rejects ops outside them, ops on old spec-history rows, `message.status_changed`, and messages sent in another project's or a human's name. The `audit_log` admin action shows those projects' rows only.
 
 ### Changed
 - **Session refs in listings** (interface:session-auth-hardening-v0). Rows about other sessions (`memory_get_active_work`, locks and lock conflicts, `blocking_others`, `/dashboard/api/sessions`, the `audit_log` admin action) carry an opaque `session_ref` instead of `session_id`; `recent_signals` rows carry it instead of `from_session`. New session ids end in 16 hex characters instead of 8: treat them as opaque.

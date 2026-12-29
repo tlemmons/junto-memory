@@ -46,7 +46,7 @@ from shared_memory.app import mcp
 from shared_memory.auth import collection_allowed, project_allowed, require_auth, scoped_projects
 from shared_memory.clients import get_chroma, get_mongo
 from shared_memory.config import ORIGIN_SERVER_ID, PROJECT_PREFIX
-from shared_memory.helpers import require_session, utc_now_iso
+from shared_memory.helpers import normalize_project, require_session, utc_now_iso
 from shared_memory.op_log import (
     LOCAL_ONLY_OP_TYPES,
     OPLOG_COLLECTION,
@@ -55,6 +55,8 @@ from shared_memory.op_log import (
     is_valid_op_type,
 )
 from shared_memory.roles import SCOPED_COLLECTION
+from shared_memory.session_binding import session_ref
+from shared_memory.spec_history import legacy_hidden
 from shared_memory.state import active_sessions
 
 # Chroma collections whose ops never replicate (design:agent-roles-v0 §6c).
@@ -83,6 +85,8 @@ def _jsonable(obj):
 
 # Shared collections a scoped key may read and write (R6).
 SHARED_COLLECTIONS = ("shared_patterns", "shared_context", "shared_work")
+# Message fields that say a human wrote or sent it.
+HUMAN_FLAGS = ("sent_by_human", "human_authored", "user_originated")
 
 
 def _scope_query(scoped: List[str]) -> Dict[str, Any]:
@@ -106,26 +110,53 @@ def _scope_query(scoped: List[str]) -> Dict[str, Any]:
     ]}
 
 
-def _op_denied(db, session_info: Optional[Dict[str, Any]], op: Dict[str, Any]) -> bool:
+def _op_denied(session_info: Optional[Dict[str, Any]], op: Dict[str, Any]) -> bool:
     """True when a project-scoped session may not push this (shape-valid) op."""
     if scoped_projects(session_info) is None:
         return False
     payload = op["payload"]
-    if op["op_type"] == "message.sent":
-        # Sending to another project is allowed (R2); posing as one is not.
-        sender = payload.get("from_project")
-        return not sender or not project_allowed(session_info, sender)
-    if op["op_type"] == "message.status_changed":
-        if "to_project" in payload or "from_project" in payload:
-            return True
-        doc = db.messages.find_one({"_id": op["ref"]["doc_id"]}, {"to_project": 1, "from_project": 1}) or {}
-        parties = [p for p in (doc.get("to_project"), doc.get("from_project")) if p]
-        return not any(project_allowed(session_info, p) for p in parties)
-    collection = str(op["ref"]["collection"])
-    if collection not in SHARED_COLLECTIONS and not (
-            collection.startswith(PROJECT_PREFIX) and collection_allowed(session_info, collection)):
+    actor_project = (op.get("actor") or {}).get("project")
+    named = (payload.get("project"), payload.get("from_project"), actor_project)
+    if any(p is not None and not isinstance(p, str) for p in named):
         return True
+    if op["op_type"] == "message.sent":
+        # Sending to another project is allowed (R2); posing as one, or as a
+        # human (memory_send_message derives these from the role), is not.
+        sender = payload.get("from_project")
+        return (not sender or not project_allowed(session_info, sender)
+                or any(payload.get(k) for k in HUMAN_FLAGS))
+    if op["op_type"] == "message.status_changed":
+        return True  # its handler sets ANY message field; nothing emits it today
+    collection = str(op["ref"]["collection"])
+    if legacy_hidden(session_info, op["ref"]["doc_id"]):
+        return True
+    if collection in SHARED_COLLECTIONS:
+        # Handlers label shared rows with actor.project.
+        if not project_allowed(session_info, actor_project):
+            return True
+    else:
+        project = collection[len(PROJECT_PREFIX):]
+        if (not collection.startswith(PROJECT_PREFIX) or not project
+                or project != normalize_project(project)
+                or not collection_allowed(session_info, collection)):
+            return True
     return not project_allowed(session_info, payload.get("project"))
+
+
+def _mask_sessions(value: Any, key: str = "") -> Any:
+    """Copy of `value` with session ids replaced by their session_ref.
+
+    A session id works as a credential, and pulled ops carry the ids of other
+    projects' agents (actor.session_id, from_session, archived_by, ...).
+    """
+    if isinstance(value, dict):
+        return {k: _mask_sessions(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_sessions(v, key) for v in value]
+    if isinstance(value, str) and value and (
+            key.endswith(("session", "session_id")) or value in active_sessions):
+        return session_ref(value)
+    return value
 
 
 # ───────────────────────────────────────────────────────────────────
@@ -293,6 +324,8 @@ async def memory_sync_pull(
     cursors: Dict[str, int] = dict(since_cursor_by_origin or {})
     result = _pull_op_log(db, cursors, limit, projects, head_only=bool(head_only),
                           scoped=scoped_projects(session_info))
+    if scoped_projects(session_info) is not None:
+        result["ops"] = [_mask_sessions(op) for op in result["ops"]]
     return json.dumps(result, default=_jsonable)
 
 
@@ -451,7 +484,7 @@ async def _push_ops(
             continue
 
         # ── Project scope (before dedupe, which would reveal known seqs) ──
-        if _op_denied(db, session_info, op):
+        if _op_denied(session_info, op):
             results.append({
                 "op_id": op["_id"],
                 "disposition": "rejected",
