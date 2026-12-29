@@ -56,10 +56,12 @@ EDITABLE = TEXT_FIELDS + ("fallback", "stops_work")
 
 
 class NeedError(Exception):
-    """A refusal the caller should read. `extra` is merged into the JSON reply."""
+    """A refusal the caller should read. `extra` is merged into the JSON reply;
+    `status` is the HTTP status on the web route."""
 
-    def __init__(self, message: str, **extra):
+    def __init__(self, message: str, status: int = 400, **extra):
         super().__init__(message)
+        self.status = status
         self.extra = extra
 
 
@@ -301,15 +303,13 @@ def _approval_live(doc: Dict[str, Any], now: datetime) -> bool:
 
 
 def view(db, doc: Dict[str, Any], full: bool = True) -> Dict[str, Any]:
-    """The wire form. `blocked` = its `after` is unmet, so the page folds it."""
-    out = {k: _jsonable(v) for k, v in doc.items() if k not in ("_id", "created_by")}
-    out = {"id": doc["_id"], **out}
+    """The wire form. `version` goes up on every change; `blocked_by` = the
+    `after.ids` not closed yet (a text-only `after` never blocks)."""
+    out = {k: _jsonable(v) for k, v in doc.items() if k not in ("_id", "created_by", "rev")}
+    out = {"id": doc["_id"], "version": doc["rev"], **out}
     after = doc.get("after") or {}
-    open_ids = [d["_id"] for d in db.needs.find(
+    out["blocked_by"] = [d["_id"] for d in db.needs.find(
         {"_id": {"$in": after["ids"]}, "state": {"$ne": "closed"}}, {"_id": 1})] if after.get("ids") else []
-    out["blocked"] = bool(open_ids or after.get("text"))
-    if open_ids:
-        out["after_open_ids"] = open_ids
     if not full:
         out.pop("history", None)
     return out
@@ -671,7 +671,7 @@ def human_answer(db, name: str, need_id: str, body: Dict[str, Any]) -> Dict[str,
         out = {"state": "with_agent", "snooze_until": None, "answer": answer, "approval": None}
         if action == "approve":
             if not get_effective_config(db, doc["project"])["needs_approve_enabled"]:
-                raise NeedError("approve items are off for this project")
+                raise NeedError("approve items are off for this project", status=403)
             if (doc.get("approval") or {}).get("used_at"):
                 raise NeedError("this approval was already used; reopen the item to approve it again")
             out["approval"] = {"by": name, "by_kind": "human", "at": now, "words": words,
@@ -887,7 +887,9 @@ async def tick(db) -> None:
 
 def list_items(db, projects: Optional[List[str]] = None, state: Optional[str] = None,
                mine: Optional[Dict[str, str]] = None, limit: int = 200) -> Dict[str, Any]:
-    """Oldest first, without history. state: one state, "open" (default, not closed) or "all"."""
+    """Without history. state: one state, "open" (default, not closed) or "all".
+
+    Oldest first; "closed" alone is the last 30 days, newest first, at most 100."""
     q: Dict[str, Any] = {}
     if projects is not None:
         q["project"] = {"$in": projects}
@@ -897,10 +899,14 @@ def list_items(db, projects: Optional[List[str]] = None, state: Optional[str] = 
         if state not in STATES:
             raise NeedError(f"state must be open, all or one of {', '.join(STATES)}")
         q["state"] = state
+    order = [("created", 1), ("_id", 1)]
+    if state == "closed":
+        q["updated"] = {"$gte": utc_now() - timedelta(days=30)}
+        order, limit = [("updated", -1), ("_id", 1)], min(int(limit or 100), 100)
     if mine:
         q["requesters"] = {"$elemMatch": mine}
     limit = max(1, min(int(limit or 200), 500))
-    rows = list(db.needs.find(q).sort([("created", 1), ("_id", 1)]).limit(limit + 1))
+    rows = list(db.needs.find(q).sort(order).limit(limit + 1))
     return {"items": [view(db, d, full=False) for d in rows[:limit]], "count": len(rows[:limit]),
             "has_more": len(rows) > limit}
 
@@ -912,11 +918,11 @@ def counts(db, projects: List[str]) -> Dict[str, Any]:
     for p in projects:
         cfg = get_effective_config(db, p)
         waiting = [v for v in (view(db, d, full=False) for d in db.needs.find({"project": p, "state": "waiting"}))
-                   if not v["blocked"] and not (v.get("snooze_until") and _when(v["snooze_until"], "x") > now)]
+                   if not v["blocked_by"] and not (v.get("snooze_until") and _when(v["snooze_until"], "x") > now)]
         out[p] = {"enabled": cfg["needs_enabled"], "approve_enabled": cfg["needs_approve_enabled"],
-                  "open": len(waiting),
+                  "open": len(waiting), "held": db.needs.count_documents({"project": p, "state": "held"}),
                   "stops_work": [{"id": v["id"], "title": v["title"], "kind": v["kind"],
-                                  "requesters": v["requesters"], "text_version": v["text_version"]}
+                                  "from": _who(v["requesters"][0]), "version": v["version"]}
                                  for v in waiting if v["stops_work"]]}
     return out
 

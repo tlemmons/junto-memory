@@ -300,7 +300,7 @@ async def test_each_requester_gets_the_answer(db, pushed):
 async def test_after_counts_and_events(db):
     first = _add(db)
     second = _add(db, title="Then this", after={"ids": [first["id"]]}, stops_work=True)
-    assert second["blocked"]
+    assert second["blocked_by"] == [first["id"]]
     assert needs.counts(db, ["alpha"])["alpha"]["open"] == 1
     cursor = needs.events_since(db, "alpha")["next_cursor"]
     _say(db, first, "done")
@@ -310,6 +310,9 @@ async def test_after_counts_and_events(db):
     assert c["open"] == 1 and c["stops_work"][0]["id"] == second["id"]
     _say(db, second, "later", until="2999-01-01")
     assert needs.counts(db, ["alpha"])["alpha"]["open"] == 0
+    _say(db, second, "hold")
+    assert needs.counts(db, ["alpha"])["alpha"]["held"] == 1
+    assert [i["id"] for i in needs.list_items(db, ["alpha"], "closed")["items"]] == [first["id"]]
     assert "history" not in needs.list_items(db, ["alpha"])["items"][0]
 
 
@@ -403,6 +406,8 @@ async def test_answer_route_takes_only_a_login(db, routes, monkeypatch):
     assert needs.load(db, item["id"])["state"] == "waiting"
     assert await status(_login(db)) == 200
     assert needs.load(db, item["id"])["approval"]["by"] == "tom"
+    needs.set_config_value(db, "alpha", "needs_approve_enabled", False, "t")
+    assert await status(_login(db)) == 403
     body["text_version"] = 9
     assert await status(_login(db)) == 409
 
@@ -410,7 +415,9 @@ async def test_answer_route_takes_only_a_login(db, routes, monkeypatch):
 async def test_read_routes_follow_the_key_scope(db, routes, monkeypatch):
     item = _add(db)
     lst, one = routes["/admin/api/needs"], routes["/admin/api/needs/item"]
-    assert json.loads((await lst(_Req({}, "GET"))).body)["count"] == 1
+    out = json.loads((await lst(_Req({}, "GET"))).body)
+    assert out["count"] == 1 and out["items"][0]["version"] == 1
+    assert out["projects"]["alpha"] == {"enabled": True, "approve_enabled": True, "open": 1, "held": 0}
     monkeypatch.setattr(auth, "REQUIRE_KEY", True)
     assert (await lst(_Req({}, "GET"))).status_code == 401
     monkeypatch.setattr(auth, "validate_api_key", lambda k: {"role": "agent", "projects": ["beta"]})

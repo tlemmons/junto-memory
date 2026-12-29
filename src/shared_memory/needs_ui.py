@@ -1,6 +1,6 @@
 """Needs list over HTTP: the human's side (interface:needs-list-v0 section 4).
 
-GET  /admin/api/needs?project=&state=   items, without history
+GET  /admin/api/needs?project=&state=   {items (without history), projects: counts}
 GET  /admin/api/needs/item?id=          one item with history
 POST /admin/api/needs/answer            {id, text_version, action, option?, words?, until?}
 
@@ -86,7 +86,13 @@ def register_needs_routes(mcp, get_mongo) -> None:
         wanted = [project] if project else scope
         projects = None if wanted is None else [normalize_project(p) for p in wanted]
         try:
-            return JSONResponse(needs.list_items(db, projects, request.query_params.get("state"), limit=500))
+            out = needs.list_items(db, projects, request.query_params.get("state"), limit=500)
+            if projects is None:
+                projects = sorted({*db.needs.distinct("project"),
+                                   *(s for s in db.needs_config.distinct("scope") if s != needs.DEFAULT_SCOPE)})
+            out["projects"] = {p: {k: v for k, v in c.items() if k != "stops_work"}
+                               for p, c in needs.counts(db, projects).items()}
+            return JSONResponse(out)
         except needs.NeedError as e:
             return _err((400, str(e)))
 
@@ -120,5 +126,5 @@ def register_needs_routes(mcp, get_mongo) -> None:
         try:
             out = needs.human_answer(db, human["name"], doc["_id"], body)
         except needs.NeedError as e:
-            return _err((400, str(e)))
+            return _err((e.status, str(e)))
         return JSONResponse(out, status_code=409 if out.get("conflict") else 200)
