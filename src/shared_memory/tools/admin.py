@@ -16,6 +16,7 @@ from shared_memory.auth import (
     revoke_api_key,
 )
 from shared_memory.helpers import require_session
+from shared_memory.session_binding import session_ref
 from shared_memory.state import active_sessions
 
 
@@ -366,6 +367,7 @@ async def memory_admin(
         for e in entries:
             if isinstance(e.get("timestamp"), datetime):
                 e["timestamp"] = e["timestamp"].isoformat()
+            e["session_ref"] = session_ref(e.pop("session_id", None))
 
         return json.dumps({"entries": entries, "count": len(entries)}, indent=2)
 

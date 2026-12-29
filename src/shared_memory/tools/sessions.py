@@ -26,6 +26,7 @@ from shared_memory.helpers import (
     utc_now,
     utc_now_iso,
 )
+from shared_memory.session_binding import work_doc_id
 from shared_memory.state import active_sessions
 
 # Curated "use-when" hints for tools agents commonly miss in deferred-tool-load
@@ -406,6 +407,7 @@ async def memory_start_session(
     # (user/admin/owner). Invalid keys remain hard-rejected.
     _auth_role = "agent"  # default when auth disabled OR soft-auth fallback
     _auth_projects = []   # empty = all projects
+    _key_fp = None  # fingerprint of a validated key (session_binding.classify)
     _key_validated = False  # true only when a real key passed validate_api_key
     try:
         from shared_memory.auth import AUTH_ENABLED, check_project_access, get_header_api_key, validate_api_key
@@ -431,6 +433,8 @@ async def memory_start_session(
                 _auth_role = key_info["role"]
                 _auth_projects = key_info.get("projects", [])
                 _key_validated = True
+                from shared_memory.session_binding import key_fingerprint
+                _key_fp = key_fingerprint(api_key)
 
                 # Tenant isolation: check project access
                 if not check_project_access(_auth_projects, project):
@@ -804,9 +808,17 @@ async def memory_start_session(
 
     if _rebound:
         session_id = rebind_session_id
+        # Before the entry (and its key_fp) is replaced below.
+        try:
+            from shared_memory.session_binding import binding_log_enabled, observe
+            if binding_log_enabled() and ctx is not None:
+                observe(session_id, getattr(ctx, "session", None), "memory_start_session(rebind)", api_key)
+        except Exception as _obs_err:  # noqa: BLE001 - telemetry
+            print(f"[MCP] rebind observe failed (non-fatal): {_obs_err}")
     else:
         # Generate session ID
-        session_id = f"{project}_{claude_instance}_{uuid.uuid4().hex[:8]}"
+        # 16 hex: the id carries the session's role, so it must not be guessable.
+        session_id = f"{project}_{claude_instance}_{uuid.uuid4().hex[:16]}"
         # Ephemeral identities (per-run reporters): the new session replaces the old ones.
         from shared_memory.helpers import replace_ephemeral_sessions
         replace_ephemeral_sessions(project, claude_instance)
@@ -824,6 +836,8 @@ async def memory_start_session(
         "tmux_target": tmux_target,
         "role": _auth_role,
         "allowed_projects": _auth_projects,
+        "key_fp": _key_fp,
+        "work_id": _prev_session.get("work_id") if _rebound else None,
         # Mechanism A: active_sessions is the auth carrier so a principal MUST
         # have an entry, but every session-keyed enumerator (get_active_work,
         # the other_claudes briefing block) filters on this flag.
@@ -848,6 +862,8 @@ async def memory_start_session(
         from shared_memory.state import mcp_session_to_app
         if ctx is not None and getattr(ctx, "session", None) is not None:
             mcp_session_to_app[ctx.session] = session_id
+            from shared_memory.session_binding import note_binding
+            note_binding(ctx.session, session_id)
     except Exception:
         pass  # binding is best-effort; auth handlers fall back to "unknown"
 
@@ -1381,7 +1397,7 @@ async def memory_end_session(
 
     # Update work item to completed
     work_collection = await get_shared_collection(chroma, "work")
-    work_id = f"work_{session_id}"
+    work_id = work_doc_id(session_id)
     await work_collection.upsert(
         ids=[work_id],
         documents=[summary],

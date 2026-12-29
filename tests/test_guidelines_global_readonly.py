@@ -68,6 +68,8 @@ class FakeDB:
 
 def _run(db, monkeypatch, **kwargs):
     monkeypatch.setattr(gl, "get_mongo", lambda: db)
+    monkeypatch.setitem(gl.active_sessions, "s_owner", {"claude_instance": "memory", "project": "junto", "role": "owner"})
+    kwargs.setdefault("session_id", "s_owner")
     return json.loads(asyncio.run(gl.memory_guidelines(**kwargs)))
 
 

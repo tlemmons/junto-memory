@@ -319,7 +319,8 @@ def test_guidelines_invariant_layer_sorts_first(monkeypatch):
 async def test_guideline_set_normalizes_role_scope_and_refuses_tech(monkeypatch):
     db = _GDB([])
     monkeypatch.setattr(g_mod, "get_mongo", lambda: db)
-    out = json.loads(await g_mod.memory_guidelines("set", name="x", rule="y", scope="role:Tester"))
+    active_sessions["s_g"] = {"claude_instance": "memory", "project": "junto", "role": "owner"}
+    out = json.loads(await g_mod.memory_guidelines("set", name="x", rule="y", scope="role:Tester", session_id="s_g"))
     assert "error" not in out
     assert db.guidelines.upserts[0][0] == {"name": "x", "scope": "role:qa"}
     out = json.loads(await g_mod.memory_guidelines("set", name="x", rule="y", scope="tech:go"))

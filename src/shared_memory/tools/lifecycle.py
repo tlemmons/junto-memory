@@ -17,6 +17,7 @@ from shared_memory.helpers import (
     utc_now_iso,
 )
 from shared_memory.op_log import emit_op_log_from_context
+from shared_memory.session_binding import work_doc_id
 from shared_memory.spec_history import legacy_hidden
 from shared_memory.state import active_sessions, active_signals
 
@@ -104,7 +105,7 @@ async def memory_update_work(
 
     # Store/update work item
     work_collection = await get_shared_collection(chroma, "work")
-    work_id = f"work_{session_id}"
+    work_id = work_doc_id(session_id)
 
     content = f"{title}\n\n{notes or ''}"
 

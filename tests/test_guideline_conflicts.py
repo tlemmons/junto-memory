@@ -149,6 +149,8 @@ def test_unparsable_reply_is_unavailable(monkeypatch):
 
 def _tool(db, monkeypatch, **kw):
     monkeypatch.setattr(gl, "get_mongo", lambda: db)
+    monkeypatch.setitem(gl.active_sessions, "s_owner", {"claude_instance": "memory", "project": "junto", "role": "owner"})
+    kw.setdefault("session_id", "s_owner")
     return json.loads(asyncio.run(gl.memory_guidelines(**kw)))
 
 

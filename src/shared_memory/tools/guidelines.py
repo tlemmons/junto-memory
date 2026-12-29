@@ -8,7 +8,8 @@ from mcp.server.fastmcp import Context
 from shared_memory import config
 from shared_memory.app import mcp
 from shared_memory.clients import get_mongo
-from shared_memory.helpers import utc_now_iso
+from shared_memory.helpers import normalize_project, require_session, utc_now_iso
+from shared_memory.state import active_sessions
 
 # Global-scope guidelines are CODE-MANAGED: the source of truth is
 # GLOBAL_GUIDELINES in src/shared_memory/global_guidelines.py, re-asserted into
@@ -161,6 +162,38 @@ def _resolve_named(db, name: str, normalized_scope: str):
     return (rows[0] if rows else None), None
 
 
+def _write_denied(db, session_id: Optional[str], scope: str) -> Optional[str]:
+    """Why this session may not write a rule at `scope`, or None if it may.
+
+    interface:session-auth-hardening-v0 §2. With keyless LAN access an agent
+    name is self-declared, so the same-project and project-admin cases give
+    attribution and stop cross-project edits; they don't prove identity.
+    """
+    from shared_memory import auth
+    error = require_session(session_id)
+    if error:
+        return error
+    if not auth.AUTH_ENABLED:
+        return None
+    info = active_sessions[session_id]
+    role = info.get("role", "agent")
+    if role == "readonly":
+        return "Permission denied: role 'readonly' cannot write guidelines."
+    if scope.startswith("role:"):
+        if auth.check_permission(role, "guidelines"):
+            return None
+        return f"Permission denied: '{scope}' rules need an owner or admin key."
+    if not auth.project_allowed(info, scope):
+        return auth.tenant_isolation_error(info, scope)
+    if auth.check_permission(role, "guidelines") or normalize_project(info.get("project") or "") == scope:
+        return None
+    from shared_memory.tools.projects import _is_project_admin
+    if _is_project_admin(db, scope, info.get("claude_instance", "")):
+        return None
+    return (f"Permission denied: '{scope}' rules can be written by a session of that project, "
+            "an admin of it, or an owner/admin key.")
+
+
 @mcp.tool()
 async def memory_guidelines(
     action: str,
@@ -168,6 +201,7 @@ async def memory_guidelines(
     rule: Optional[str] = None,
     scope: str = "global",
     priority: int = 50,
+    session_id: Optional[str] = None,
     ctx: Context = None
 ) -> str:
     """
@@ -209,6 +243,10 @@ async def memory_guidelines(
             or "role:<name>" for every agent holding that role in any project
             (design:agent-roles-v0; Tom approves role rules like global ones)
         priority: 1-100, lower = shown first. Default 50.
+        session_id: Your session ID. Required for set and delete; the write is
+            recorded under your name. Project rules can be written by a session
+            of that project, an admin of it, or an owner/admin key; role rules
+            only with an owner/admin key.
     """
     db = get_mongo()
     if db is None:
@@ -258,6 +296,10 @@ async def memory_guidelines(
         if db.guidelines.find_one({"name": name, "scope": "global", "invariant": True}):
             return json.dumps({"error": INVARIANT_SHADOW_REFUSAL.format(name=name),
                                "scope": normalized_scope, "rejected": True})
+        denied = _write_denied(db, session_id, normalized_scope)
+        if denied:
+            return json.dumps({"error": denied, "scope": normalized_scope, "rejected": True})
+        caller = active_sessions[session_id].get("claude_instance", "unknown")
 
         now = utc_now_iso()
         # Keyed on (name, scope): the same rule name can exist once per project
@@ -274,6 +316,7 @@ async def memory_guidelines(
                 "priority": max(1, min(100, priority)),
                 "active": True,
                 "updated": now,
+                "updated_by": caller,
             }},
             upsert=True
         )
@@ -282,8 +325,8 @@ async def memory_guidelines(
 
         try:
             from shared_memory.audit import log_audit
-            log_audit(f"guideline.{action_taken}", "admin", normalized_scope,
-                      {"name": name, "priority": priority})
+            log_audit(f"guideline.{action_taken}", caller, normalized_scope,
+                      {"name": name, "priority": priority}, session_id)
         except Exception:
             pass
 
@@ -305,11 +348,15 @@ async def memory_guidelines(
             return json.dumps(err)
         if target and target.get("scope") == "global":
             return json.dumps({"error": GLOBAL_WRITE_REFUSAL, "scope": "global", "rejected": True})
+        denied = _write_denied(db, session_id, (target or {}).get("scope") or normalized_scope)
+        if denied:
+            return json.dumps({"error": denied, "rejected": True})
         result = db.guidelines.delete_one({"_id": target["_id"]}) if target else None
         if result is not None and result.deleted_count:
             try:
                 from shared_memory.audit import log_audit
-                log_audit("guideline.deleted", "admin", target.get("scope", ""), {"name": name})
+                log_audit("guideline.deleted", active_sessions[session_id].get("claude_instance", "unknown"),
+                          target.get("scope", ""), {"name": name}, session_id)
             except Exception:
                 pass
             return json.dumps({"status": "deleted", "name": name, "scope": target.get("scope")})

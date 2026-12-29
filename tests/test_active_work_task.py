@@ -8,6 +8,7 @@ import pytest
 
 from shared_memory import auth as auth_mod
 from shared_memory.helpers import utc_now_iso
+from shared_memory.session_binding import session_ref
 from shared_memory.state import active_sessions
 from shared_memory.tools import query
 
@@ -53,7 +54,8 @@ def _env(monkeypatch):
 
 async def _tasks():
     out = json.loads(await query.memory_get_active_work(session_id="me"))
-    return {r["session_id"]: r["task"] for r in out["currently_active"]}
+    _BY_REF = {session_ref(sid): sid for sid in active_sessions}
+    return {_BY_REF[r["session_ref"]]: r["task"] for r in out["currently_active"]}
 
 
 async def test_plugin_task_replaced_by_own_session_task():

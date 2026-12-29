@@ -625,13 +625,14 @@ def cleanup_stale_signals():
 def get_relevant_locks_for_session(session_id: str, project: str) -> List[Dict]:
     """Get locks relevant to a session based on project and recent file patterns."""
     # For now, return all locks in the same project or shared paths
+    from shared_memory.session_binding import session_ref
     relevant = []
     for file_path, lock_info in file_locks.items():
         if lock_info.get("session_id") != session_id:
             relevant.append({
                 "file": file_path,
                 "held_by": lock_info.get("claude_instance"),
-                "session_id": lock_info.get("session_id"),
+                "session_ref": session_ref(lock_info.get("session_id")),
                 "since": lock_info.get("locked_at"),
                 "reason": lock_info.get("reason"),
                 "stale": is_lock_stale(lock_info)
@@ -688,12 +689,13 @@ def get_pending_signals(claude_instance: str) -> List[Dict]:
 
 def get_blocking_others(claude_instance: str) -> List[Dict]:
     """Find agents that are blocked waiting for this agent."""
+    from shared_memory.session_binding import session_ref
     blocking = []
     for sid, info in active_sessions.items():
         if info.get("blocked_by") == claude_instance:
             blocking.append({
                 "agent": info.get("claude_instance"),
-                "session_id": sid,
+                "session_ref": session_ref(sid),
                 "waiting_for": info.get("waiting_for_signal"),
                 "reason": info.get("blocked_reason")
             })

@@ -320,7 +320,7 @@ No API keys or authentication tokens are required for local use (see [Security](
 
 | Tool | Description |
 |------|-------------|
-| `memory_guidelines` | Manage behavioral rules that all agents receive at session start. Actions: `list`, `set`, `delete`, `get`. Update once, every agent on every machine picks it up. |
+| `memory_guidelines` | Manage behavioral rules that all agents receive at session start. Actions: `list`, `set`, `delete`, `get`, `check`. `set` and `delete` need your `session_id`. Update once, every agent on every machine picks it up. |
 
 ### Admin (1 CRUD tool)
 
@@ -831,7 +831,7 @@ These are instruction files for [Claude Code](https://docs.anthropic.com/en/docs
 - **`CLAUDE.md.template`** — Copy into each project directory and customize with your project name, agent names, and key files.
 - **`CLAUDE.md`** — This project's own Claude Code config (for developing the server itself).
 
-**Behavioral rules are managed server-side**, not in these files. Use `memory_guidelines(action="set", ...)` to add or update rules — every agent on every machine picks them up automatically at their next session start.
+**Behavioral rules are managed server-side**, not in these files. Use `memory_guidelines(action="set", session_id=..., ...)` to add or update rules — every agent on every machine picks them up automatically at their next session start.
 
 ---
 
@@ -849,7 +849,7 @@ Every agent receives a set of behavioral rules at session start (in the `memory_
 
 **Built-in global defaults (shipped, universal).** Junto ships a set of `scope="global"` rules in code — [`src/shared_memory/global_guidelines.py`](src/shared_memory/global_guidelines.py) — that are re-seeded into the DB on every server boot. So a fresh server (yours, or an isolated peer/work box) gets sane defaults with **zero manual setup**, and updating a default travels with the deploy. These are deliberately **universal process** — memory-first querying, running longer sessions and parking at a clean stop, accuracy over agreement, persisting knowledge to the server, recording learnings immediately, session discipline, message semantics, pointers-not-summaries, contracts-before-code, freshness checks, concise output, and reading the source before asserting. Nothing team- or deployment-specific lives here. Global scope is **code-managed and read-only through the tool** — change a default by editing that file and deploying (the seeder re-asserts it), not with a live edit.
 
-**Your own rules (project-scoped, runtime).** Add rules specific to your team or project with `memory_guidelines(action="set", scope="<project>", name=..., rule=...)` — these are writable at runtime and served only to agents in that project. This is where deployment specifics go.
+**Your own rules (project-scoped, runtime).** Add rules specific to your team or project with `memory_guidelines(action="set", session_id=..., scope="<project>", name=..., rule=...)` — these are writable at runtime by sessions of that project, its admins, and owner/admin keys, and served only to agents in that project. This is where deployment specifics go.
 
 **Approval boundaries.** The built-in "execute, don't ask" rule is intentionally generic — it states the principle (do reversible work; only a human approves the irreversible) and **defers the exact boundaries to your fleet's own approval contract**. Define yours as a spec (e.g. `memory_define_spec(name="approval-contract", spec_type="interface", ...)`) or a project-scoped guideline; agents pull it when an action's reversibility is in question. Don't bake one fleet's staging/prod/merge policy into the shipped defaults.
 

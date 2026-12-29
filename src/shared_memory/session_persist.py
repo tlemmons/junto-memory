@@ -42,6 +42,8 @@ def persist_enabled() -> bool:
 
 def _persistable(info: dict) -> bool:
     from shared_memory.helpers import EPHEMERAL_INSTANCE_PREFIXES
+    if info.get("no_persist"):
+        return False
     return not (info.get("claude_instance") or "").startswith(EPHEMERAL_INSTANCE_PREFIXES)
 
 
@@ -69,7 +71,7 @@ def restore_once(db) -> int:
     restored = 0
     for row in db[COLLECTION].find({}):
         sid, info = row.get("_id"), row.get("info") or {}
-        if not sid or sid in active_sessions:
+        if not sid or sid in active_sessions or sid.startswith("web_backlog_"):  # old fixed ids
             continue
         last = parse_timestamp(info.get("last_activity", ""))
         if not last or last < cutoff:

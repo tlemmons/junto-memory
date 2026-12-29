@@ -14,6 +14,7 @@ from shared_memory.clients import get_chroma, get_mongo
 from shared_memory.config import CHROMA_HOST, CHROMA_PORT, PROJECT_PREFIX, SHARED_PREFIX
 from shared_memory.facets import SHAPE_LABELS, modality_shape
 from shared_memory.helpers import embed_query_once, query_kwargs, utc_now
+from shared_memory.session_binding import session_ref
 from shared_memory.state import active_sessions, active_signals, file_locks
 
 
@@ -658,7 +659,7 @@ def main():
         sessions = []
         for sid, info in active_sessions.items():
             sessions.append({
-                "session_id": sid,
+                "session_ref": session_ref(sid),
                 "claude_instance": info.get("claude_instance", "unknown"),
                 "project": info.get("project", ""),
                 "task": info.get("task", ""),
