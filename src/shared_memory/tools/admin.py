@@ -14,6 +14,7 @@ from shared_memory.auth import (
     list_api_keys,
     require_auth,
     revoke_api_key,
+    scoped_projects,
 )
 from shared_memory.helpers import require_session
 from shared_memory.session_binding import session_ref
@@ -357,6 +358,10 @@ async def memory_admin(
         query = {}
         if event_type:
             query["event_type"] = event_type
+        scoped = scoped_projects(session_info)
+        if scoped is not None:  # rows with no project are server-wide: not for a scoped key
+            query["project"] = {"$in": sorted(
+                {p.lower().replace("-", "_").replace(" ", "_") for p in scoped} | set(scoped))}
 
         entries = list(
             db.audit_log.find(query, {"_id": 0})
