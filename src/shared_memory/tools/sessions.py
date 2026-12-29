@@ -254,6 +254,7 @@ async def memory_start_session(
     resume: bool = False,
     task_signals: bool = False,
     settings_signals: bool = False,
+    needs_signals: bool = False,
     rebind_session_id: Optional[str] = None,
     ctx: Context = None
 ) -> str:
@@ -351,6 +352,11 @@ async def memory_start_session(
             role_description / profile). Hosts like Apron set it; agents don't
             need to. Re-pass after every reconnect. Missed events:
             memory_project(action="settings_since"). (interface:apron-junto-settings-v0)
+        needs_signals: True = THIS session's inbox subscriptions also receive
+            `notifications/junto/needs` pushes when an item on its project's
+            needs list changes. Hosts like Apron set it; agents don't need to.
+            Re-pass after every reconnect. Missed events:
+            memory_need(action="events_since"). (interface:needs-list-v0)
         rebind_session_id: Reconnect without a new session (resume-v0 1.2.0).
             Pass the session_id this agent held before its transport dropped.
             If that session is still active (or restored after a restart) and
@@ -844,6 +850,7 @@ async def memory_start_session(
         "is_principal": principal,
         "task_signals": bool(task_signals),
         "settings_signals": bool(settings_signals),
+        "needs_signals": bool(needs_signals),
         "roles": _roles,
         "tech": _tech,
         "runtime": _runtime,

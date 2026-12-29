@@ -20,6 +20,7 @@ old name hard-fail.
 from datetime import timedelta
 from typing import Dict, List, Optional, Tuple
 
+from shared_memory import needs
 from shared_memory.audit import log_audit
 from shared_memory.helpers import (
     get_project_collection,
@@ -273,6 +274,8 @@ def _apply_agent_renames_mongo(
     )
     results["compaction_events"] = r.modified_count
 
+    results["needs"] = needs.rename_agent(db, from_project, from_agent, to_project, to_agent)
+
     # projects.admins[] — rename the agent name in every project's admin list.
     # See _rename_agent_in_projects_admins docstring for shape rationale.
     results["projects_admins"] = _rename_agent_in_projects_admins(
@@ -491,6 +494,8 @@ def _apply_project_rename_mongo(db, from_project: str, to_project: str) -> Dict[
     results["checklists"] = db.checklists.update_many(
         {"project": from_project}, {"$set": {"project": to_project}}
     ).modified_count
+
+    results["needs"] = needs.rename_project(db, from_project, to_project)
 
     # projects collection — name is unique. Move row.
     old_proj = db.projects.find_one({"name": from_project})

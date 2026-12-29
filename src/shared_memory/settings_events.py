@@ -146,8 +146,8 @@ def emit_settings_event(db, *, scope: str, project: str, agent: Optional[str],
     return ev
 
 
-def _signal_sessions(project: str) -> list:
-    """MCP sessions that opted in with settings_signals and belong to `project`."""
+def _signal_sessions(project: str, flag: str = "settings_signals") -> list:
+    """MCP sessions that opted in with `flag` at start_session and belong to `project`."""
     from shared_memory.helpers import normalize_project
     from shared_memory.state import active_sessions, mcp_session_to_app
     from shared_memory.tools.messaging import inbox_subscriptions
@@ -159,12 +159,12 @@ def _signal_sessions(project: str) -> list:
                 continue
             seen.add(id(s))
             info = active_sessions.get(mcp_session_to_app.get(s) or "", {})
-            if info.get("settings_signals") and normalize_project(info.get("project") or "") == project:
+            if info.get(flag) and normalize_project(info.get("project") or "") == project:
                 out.append(s)
     return out
 
 
-async def _push(ev: Dict[str, Any]) -> None:
+async def _push(ev: Dict[str, Any], method: str = SETTINGS_METHOD, flag: str = "settings_signals") -> None:
     """Push the hint to opted-in sessions of the event's project. Best-effort."""
     try:
         from mcp.shared.message import SessionMessage
@@ -172,8 +172,8 @@ async def _push(ev: Dict[str, Any]) -> None:
 
         from shared_memory.config import NOTIFY_SEND_TIMEOUT
 
-        for s in _signal_sessions(ev["project"]):
-            notif = JSONRPCNotification(jsonrpc="2.0", method=SETTINGS_METHOD, params=ev)
+        for s in _signal_sessions(ev["project"], flag):
+            notif = JSONRPCNotification(jsonrpc="2.0", method=method, params=ev)
             try:
                 await asyncio.wait_for(
                     s.send_message(SessionMessage(message=JSONRPCMessage(notif))),

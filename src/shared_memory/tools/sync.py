@@ -111,7 +111,10 @@ def _scope_query(scoped: List[str]) -> Dict[str, Any]:
 
 
 def _op_denied(session_info: Optional[Dict[str, Any]], op: Dict[str, Any]) -> bool:
-    """True when a project-scoped session may not push this (shape-valid) op."""
+    """True when this session may not push this (shape-valid) op. Mostly project scope."""
+    if op["op_type"].startswith("message.") and any(
+            str(k).startswith(("need_answers", "needs_acked")) for k in op["payload"]):
+        return True  # answers from the needs list are local; only needs.py writes them
     if scoped_projects(session_info) is None:
         return False
     payload = op["payload"]

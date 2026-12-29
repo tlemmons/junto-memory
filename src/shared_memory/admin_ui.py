@@ -66,6 +66,9 @@ DESCRIPTIONS = {
     "rerank_min": "Minimum reranker score (0-1) for a memory_query result to be returned when rerank is on.",
     "shelf_life_decay": "Age learnings by their facet shelf_life when ranking (volatile half-life 21d, unverified durable 90d, verified durable never). Off until the replay eval passes.",
     "transcript_extract": "Accept learnings from the nightly transcript extractor (contrib/transcript-extract). Off: the extractor exits before calling any model, and its writes are rejected.",
+    # needs
+    "needs_enabled": "Agents may file items on the project's needs list. Off: no new items; existing ones stay readable and answerable.",
+    "needs_approve_enabled": "Allow approve items: the human's answer counts as their OK for one irreversible step. Needs needs_enabled too.",
 }
 
 SECRET_KEYS = {"webhook_token"}
@@ -92,7 +95,7 @@ SETTINGS_WRITE_ROLE = "owner"
 
 
 def _sections():
-    from shared_memory import push_control, query_config
+    from shared_memory import needs, push_control, query_config
     return {
         "push_control": {
             "title": "Messaging & agent lifecycle (push_control)",
@@ -107,6 +110,13 @@ def _sections():
             "keys": query_config.CONFIG_KEYS,
             "collection": "query_config",
             "default_scope": query_config.DEFAULT_SCOPE,
+        },
+        "needs": {
+            "title": "Needs list (requests to the human)",
+            "module": needs,
+            "keys": needs.CONFIG_KEYS,
+            "collection": "needs_config",
+            "default_scope": needs.DEFAULT_SCOPE,
         },
     }
 

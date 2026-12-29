@@ -631,6 +631,10 @@ def main():
     from shared_memory.backlog_ui import register_backlog_routes
     register_backlog_routes(mcp)
 
+    # ── Needs list: the human's answers, login only — needs_ui.py ──
+    from shared_memory.needs_ui import register_needs_routes
+    register_needs_routes(mcp, get_mongo)
+
     # ── Delegated-inference runner API (runners are service principals) — runner_api.py ──
     from shared_memory.runner_api import register_runner_routes
     register_runner_routes(mcp, get_mongo)

@@ -17,6 +17,12 @@ version via `memory_health` (`server_version`).
 - **Session connection log.** A session used from a connection that did not start it writes one `auth.session_mismatch` audit row. Nothing is refused. `JUNTO_SESSION_BINDING=off` turns it off.
 
 ### Added
+- **Needs list** (interface:needs-list-v0, project apron; Tom 2026-12-29). One list per project of what agents need from the human. Off by default (settings section "needs": `needs_enabled`, and `needs_approve_enabled` for approvals). Local to the server, never replicated.
+  - New tool `memory_need(action=...)`: add, join, list, get, counts, events_since, update, resubmit, close, withdraw, fallback_taken, record_answer, use_approval.
+  - `GET /admin/api/needs`, `GET /admin/api/needs/item`, `POST /admin/api/needs/answer`. The answer route takes an owner's login cookie only and refuses any request with an Authorization header.
+  - An approval covers one text version, works once, for the agent that asked, from 60 s to 72 h after the answer.
+  - Answers go to every requester as one message per agent, with a server-set `need_answers` field (absent on other messages). `memory_sync_push` rejects messages carrying it.
+  - `memory_start_session(needs_signals=true)` opts a session in to `notifications/junto/needs`.
 - **Lost-facts report** (`scripts/fact_loss_report.py`, Tom 2026-12-24). Superseding a learning hides the whole note, including facts that were still right; measured over 160 replaced learnings, about 3 in 10 facts were missing from the replacement. The nightly script checks newly superseded learnings with a local model and writes the missing facts to a report file. It changes nothing in the knowledge base.
 - **Open-conflict flags + typed relations** (SOMem A/B, Tom 2026-12-19, msg_a9ec9a2eb8e3).
   - A: when the claim gate labels a prior CONTRADICTS, `memory_record_learning` now flags BOTH docs: `conflict_open=true`, `conflicts_with="<ids>"` (CSV). A flag, not a status change: both stay in default queries, with an OPEN CONFLICT warning on memory_query rows and `conflicts_with` + `warning` on memory_get_by_id. The reply gains `conflict_open: [ids]`. Before, an unresolved contradiction left both notes active, equally trusted and silent. The dormant `conflicted` DOC_STATUS stays unused on purpose: default queries filter `status=active`, so it would hide both notes on a judge false positive.
