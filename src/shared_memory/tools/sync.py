@@ -43,10 +43,10 @@ from mcp.server.fastmcp import Context
 from pymongo.errors import DuplicateKeyError
 
 from shared_memory.app import mcp
-from shared_memory.auth import require_auth
+from shared_memory.auth import collection_allowed, project_allowed, require_auth, scoped_projects
 from shared_memory.clients import get_chroma, get_mongo
-from shared_memory.config import ORIGIN_SERVER_ID
-from shared_memory.helpers import require_session, utc_now_iso
+from shared_memory.config import ORIGIN_SERVER_ID, PROJECT_PREFIX
+from shared_memory.helpers import normalize_project, require_session, utc_now_iso
 from shared_memory.op_log import (
     LOCAL_ONLY_OP_TYPES,
     OPLOG_COLLECTION,
@@ -55,6 +55,8 @@ from shared_memory.op_log import (
     is_valid_op_type,
 )
 from shared_memory.roles import SCOPED_COLLECTION
+from shared_memory.session_binding import session_ref
+from shared_memory.spec_history import legacy_hidden
 from shared_memory.state import active_sessions
 
 # Chroma collections whose ops never replicate (design:agent-roles-v0 §6c).
@@ -78,6 +80,86 @@ def _jsonable(obj):
 
 
 # ───────────────────────────────────────────────────────────────────
+# Project-scoped keys (interface:project-scope-enforcement-v0 R11)
+# ───────────────────────────────────────────────────────────────────
+
+# Shared collections a scoped key may read and write (R6).
+SHARED_COLLECTIONS = ("shared_patterns", "shared_context", "shared_work")
+# Message fields that say a human wrote or sent it.
+HUMAN_FLAGS = ("sent_by_human", "human_authored", "user_originated")
+
+
+def _scope_query(scoped: List[str]) -> Dict[str, Any]:
+    """Mongo filter: the op_log rows a key limited to `scoped` may pull.
+
+    Judged by where the op LANDS (collection / message parties), not by
+    actor.project: an agent of one project can write into another. Rows that
+    can't be placed (internal events, message.status_changed) are left out.
+    """
+    normalized = {p.lower().replace("-", "_").replace(" ", "_") for p in scoped}
+    names = sorted(normalized | set(scoped))
+    return {"$and": [
+        {"payload.project": {"$in": [*names, None, ""]}},
+        {"$or": [
+            {"op_type": "message.sent", "payload.to_project": {"$in": names}},
+            {"op_type": "message.sent", "payload.from_project": {"$in": names}},
+            {"op_type": {"$nin": ["message.sent", "message.status_changed"]},
+             "ref.collection": {"$in": [*SHARED_COLLECTIONS,
+                                        *(f"{PROJECT_PREFIX}{n}" for n in sorted(normalized))]}},
+        ]},
+    ]}
+
+
+def _op_denied(session_info: Optional[Dict[str, Any]], op: Dict[str, Any]) -> bool:
+    """True when a project-scoped session may not push this (shape-valid) op."""
+    if scoped_projects(session_info) is None:
+        return False
+    payload = op["payload"]
+    actor_project = (op.get("actor") or {}).get("project")
+    named = (payload.get("project"), payload.get("from_project"), actor_project)
+    if any(p is not None and not isinstance(p, str) for p in named):
+        return True
+    if op["op_type"] == "message.sent":
+        # Sending to another project is allowed (R2); posing as one, or as a
+        # human (memory_send_message derives these from the role), is not.
+        sender = payload.get("from_project")
+        return (not sender or not project_allowed(session_info, sender)
+                or any(payload.get(k) for k in HUMAN_FLAGS))
+    if op["op_type"] == "message.status_changed":
+        return True  # its handler sets ANY message field; nothing emits it today
+    collection = str(op["ref"]["collection"])
+    if legacy_hidden(session_info, op["ref"]["doc_id"]):
+        return True
+    if collection in SHARED_COLLECTIONS:
+        # Handlers label shared rows with actor.project.
+        if not project_allowed(session_info, actor_project):
+            return True
+    else:
+        project = collection[len(PROJECT_PREFIX):]
+        if (not collection.startswith(PROJECT_PREFIX) or not project
+                or project != normalize_project(project)
+                or not collection_allowed(session_info, collection)):
+            return True
+    return not project_allowed(session_info, payload.get("project"))
+
+
+def _mask_sessions(value: Any, key: str = "") -> Any:
+    """Copy of `value` with session ids replaced by their session_ref.
+
+    A session id works as a credential, and pulled ops carry the ids of other
+    projects' agents (actor.session_id, from_session, archived_by, ...).
+    """
+    if isinstance(value, dict):
+        return {k: _mask_sessions(v, str(k)) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_mask_sessions(v, key) for v in value]
+    if isinstance(value, str) and value and (
+            key.endswith(("session", "session_id")) or value in active_sessions):
+        return session_ref(value)
+    return value
+
+
+# ───────────────────────────────────────────────────────────────────
 # memory_sync_pull — read side (unchanged from Phase 2 first ship)
 # ───────────────────────────────────────────────────────────────────
 
@@ -88,6 +170,7 @@ def _pull_op_log(
     limit: int,
     projects: Optional[List[str]],
     head_only: bool = False,
+    scoped: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Core read logic for memory_sync_pull — extracted for unit testing.
 
@@ -107,6 +190,9 @@ def _pull_op_log(
     Uses a descending-sort+limit(1) per origin so cost is constant per
     origin regardless of replication lag. `limit` is ignored in this mode.
     Returns the same shape as the normal path but with `ops=[]`.
+
+    `scoped`: the caller key's project list (None = unrestricted), see
+    `_scope_query`. Applies on top of `projects`.
     """
     op_log_coll = db[OPLOG_COLLECTION]
     known_origins = set(op_log_coll.distinct("origin")) | set(cursors.keys())
@@ -129,6 +215,9 @@ def _pull_op_log(
                 {"actor.project": {"$exists": False}},
                 {"actor.project": None},
             ]
+
+        if scoped is not None:
+            query.update(_scope_query(scoped))
 
         if head_only:
             head_row = op_log_coll.find(
@@ -191,7 +280,9 @@ async def memory_sync_pull(
             when `head_only=True`.
         projects: When set, restrict to ops whose `actor.project` is in
             this list. Op_log entries without a project (server-side
-            internal events) are always included.
+            internal events) are always included. A key limited to
+            projects only ever gets ops that land in those projects or in
+            shared data, and no internal events.
         head_only: When True, skip transmitting op bodies and return only
             `next_cursor[origin] = max(seq)` per origin where rows exist
             past the cursor. Constant-cost per origin regardless of lag.
@@ -231,7 +322,10 @@ async def memory_sync_pull(
         return json.dumps({"error": "MongoDB unavailable"})
 
     cursors: Dict[str, int] = dict(since_cursor_by_origin or {})
-    result = _pull_op_log(db, cursors, limit, projects, head_only=bool(head_only))
+    result = _pull_op_log(db, cursors, limit, projects, head_only=bool(head_only),
+                          scoped=scoped_projects(session_info))
+    if scoped_projects(session_info) is not None:
+        result["ops"] = [_mask_sessions(op) for op in result["ops"]]
     return json.dumps(result, default=_jsonable)
 
 
@@ -346,6 +440,7 @@ async def _push_ops(
     ops: List[Dict[str, Any]],
     *,
     origin_server_id: str,
+    session_info: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Materialize a batch of op_log entries into local Mongo+Chroma.
 
@@ -384,6 +479,16 @@ async def _push_ops(
                 "op_id": op.get("_id"),
                 "disposition": "rejected",
                 "reason": shape_err,
+            })
+            rejected_count += 1
+            continue
+
+        # ── Project scope (before dedupe, which would reveal known seqs) ──
+        if _op_denied(session_info, op):
+            results.append({
+                "op_id": op["_id"],
+                "disposition": "rejected",
+                "reason": "tenant isolation: op is outside this API key's projects",
             })
             rejected_count += 1
             continue
@@ -1202,6 +1307,7 @@ async def memory_sync_push(
         return json.dumps({"error": "Chroma unavailable"})
 
     result = await _push_ops(
-        db=db, chroma=chroma, ops=ops, origin_server_id=ORIGIN_SERVER_ID
+        db=db, chroma=chroma, ops=ops, origin_server_id=ORIGIN_SERVER_ID,
+        session_info=session_info,
     )
     return json.dumps(result, default=_jsonable)

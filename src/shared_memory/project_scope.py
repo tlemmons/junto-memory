@@ -77,6 +77,19 @@ def _legacy_history_id(args) -> str | None:
     return walk(args, False)
 
 
+def _as_the_tool_sees(name, args) -> dict:
+    """`args` after FastMCP's own JSON pre-parse.
+
+    FastMCP turns a JSON string into a list/dict for every non-str parameter,
+    AFTER this wrapper ran. Checking the raw string would let
+    `items='[{"item_id": ...}]'` past both checks below.
+    """
+    from shared_memory.app import mcp
+
+    tool = mcp._tool_manager.get_tool(name)
+    return tool.fn_metadata.pre_parse_json(args) if tool else args
+
+
 def _rejection(text: str):
     return _mcp_types.ServerResult(_mcp_types.CallToolResult(
         content=[_mcp_types.TextContent(type="text", text=text)],
@@ -99,6 +112,7 @@ def build_call_tool_handler_with_project_scope(orig_handler):
             # A missing session passes through: the tool's own require_session
             # error is the right answer there.
             if session_info and scoped_projects(session_info) is not None:
+                args = _as_the_tool_sees(name, args)
                 denied = _denied_project(session_info, args)
                 if denied is not None:
                     return _rejection(tenant_isolation_error(session_info, denied))
